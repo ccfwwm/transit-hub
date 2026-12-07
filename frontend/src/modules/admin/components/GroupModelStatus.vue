@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import ModelStatusStrip,{type StatusPoint} from './ModelStatusStrip.vue'
 import ModelTestDialog from './ModelTestDialog.vue'
 import { operationJSON,followJob,type OperationJob } from '../api/operations'
+import { useForwardingModelSelection } from '../composables/useForwardingModelSelection'
 export interface ModelRow {mode?:string;id:string;model:string;status:string;source:string;scope?:string;groupId?:string;groupName?:string;fresh?:boolean;usable?:boolean;checkedAt?:string|null;latencyMs?:number|null;pingMs?:number|null;availability?:number|null;throughput?:number|null;timeline?:StatusPoint[];message?:string}
 interface ManualCheck {status:string;message:string;checkedAt?:string;startedAt:string;jobId:string}
 interface ModelPage {monitoredModel?:string;modelSummary?:ModelRow;manualChecks?:Record<string,ManualCheck>;reportedTotal?:number;items:ModelRow[];references?:ModelRow[];total:number;multiplier?:number|null;catalogUpdatedAt?:string|null;catalogError?:string}
-const props=defineProps<{preview?:ModelRow;upstreamOnly?:boolean;inline?:boolean;selectable?:boolean;siteId:string;groupId?:string;groupName?:string;ruleId?:string;compact?:boolean;summary?:boolean;multiplier?:number|null;modelId?:string;monitorGroupId?:string;activeCheckEnabled?:boolean;activeCheckBusy?:boolean;activeCheckError?:string}>()
+const props=defineProps<{preview?:ModelRow;upstreamOnly?:boolean;inline?:boolean;selectable?:boolean;siteId:string;groupId?:string;groupName?:string;ruleId?:string;compact?:boolean;summary?:boolean;multiplier?:number|null;modelId?:string;monitorGroupId?:string;activeCheckEnabled?:boolean;activeCheckBusy?:boolean;activeCheckError?:string;allowlistConnectionId?:string;allowlistDisabled?:boolean}>()
 const emit=defineEmits<{selectModel:[model:string];toggleActiveCheck:[]}>()
 const testingModel = ref<{ model?: string }>()
 const data=ref<ModelPage>({items:[],total:0}),opened=ref(!!props.inline),loading=ref(false),busy=ref(false),error=ref(''),search=ref(''),filter=ref('all'),page=ref(1)
@@ -44,9 +46,35 @@ function statusLabel(m?:ModelRow,status=reportedStatus(m),message=m?.message){
 function currentLabel(m?:ModelRow){return statusLabel(m,currentStatus(m),currentCheck(m)?.message||m?.message)}
 const multiplier=computed(()=>props.multiplier??data.value.multiplier)
 const references=computed(()=>(data.value.references||[]).filter(m=>!search.value||m.model.toLowerCase().includes(search.value.toLowerCase())))
-const filtered=computed(()=>data.value.items.filter(m=>(!search.value||m.model.toLowerCase().includes(search.value.toLowerCase()))&&(filter.value==='all'||currentStatus(m)===filter.value)).sort((a,b)=>Number(a.source==='catalog')-Number(b.source==='catalog')||a.model.localeCompare(b.model)))
+const { t } = useI18n()
+const onlySelected = ref(false)
+const {
+  settings: allowlist, models: selectableModels, loading: allowlistLoading, saving: allowlistSaving,
+  saved: allowlistSaved, error: allowlistError, warning: catalogWarning, isMedia, isSelected,
+  selected, changed: allowlistChanged, restrict, setSelected, selectAll, invert, addModel,
+  removeRestriction, save: saveAllowlist, retry: retryAllowlist,
+} = useForwardingModelSelection(
+  () => opened.value && props.allowlistConnectionId && props.groupId
+    ? { connectionId: props.allowlistConnectionId, siteId: props.siteId, groupId: props.groupId }
+    : undefined,
+  () => data.value.items.filter(row => row.model !== '__other__').map(row => row.model),
+)
+const editingDisabled = computed(() => props.allowlistDisabled || allowlistSaving.value)
+const invalidEmptySelection = computed(() => !isMedia.value && restrict.value && !selected.value.length)
+const customModel = computed(() => search.value.trim())
+const canAddModel = computed(() => allowlist.value && !isMedia.value && customModel.value
+  && customModel.value !== '__other__' && customModel.value.length <= 256 && !selectableModels.value.has(customModel.value))
+const rows = computed(() => {
+  const reported = new Set(data.value.items.map(row => row.model))
+  const additional: ModelRow[] = [...selectableModels.value].filter(model => !reported.has(model))
+    .map(model => ({ id: model, model, source: 'catalog', status: 'unknown' }))
+  return [...data.value.items, ...additional]
+})
+const filtered=computed(()=>rows.value.filter(m=>(!search.value||m.model.toLowerCase().includes(search.value.toLowerCase()))&&(filter.value==='all'||currentStatus(m)===filter.value)&&(!onlySelected.value||!allowlist.value||isSelected(m.model))).sort((a,b)=>Number(a.source==='catalog')-Number(b.source==='catalog')||a.model.localeCompare(b.model)))
 const visible=computed(()=>filtered.value.slice((page.value-1)*25,page.value*25))
-watch([search,filter],()=>{page.value=1})
+watch([search,filter,onlySelected],()=>{page.value=1})
+watch(() => props.allowlistConnectionId, () => { onlySelected.value = false })
+watch(() => filtered.value.length, count => { page.value = Math.min(page.value, Math.max(1, Math.ceil(count / 25))) })
 watch(() => props.activeCheckEnabled, () => { if (opened.value) void load() })
 let controller:AbortController|undefined
 async function load(){
@@ -87,12 +115,51 @@ async function refresh(){if(busy.value)return;busy.value=true;error.value='';try
        title="按渠道配置的间隔实际调用检测模型，可能产生费用"
        @click="emit('toggleActiveCheck')">{{ activeCheckEnabled ? '主动检测开' : '主动检测关' }}</button>
      <button v-if="groupId" type="button" class="rounded-lg border border-primary/30 px-3 py-1.5 text-sm text-primary" @click="testingModel = { model: modelId || data.monitoredModel }">实际测试</button><button type="button" class="rounded-lg border border-border/50 px-3 py-1.5 text-sm disabled:opacity-50" :disabled="busy" @click="refresh">{{busy?'处理中…':'同步状态'}}</button></div></div>
-   <div :class="['flex flex-wrap gap-2 py-3',!inline&&'px-5']"><input v-model="search" placeholder="搜索模型" class="min-w-40 flex-1 rounded-lg border border-border/50 bg-background px-3 py-2 text-sm" /><select v-model="filter" class="rounded-lg border border-border/50 bg-background px-3 py-2 text-sm"><option value="all">全部状态</option><option value="healthy">正常</option><option value="failed">故障</option><option value="unknown">当前未知</option></select></div>
+   <div :class="['flex flex-wrap gap-2 py-3',!inline&&'px-5']"><input v-model="search" :aria-label="t('admin.modelSettings.searchModels')" :placeholder="t('admin.modelSettings.searchModels')" class="min-w-40 flex-1 rounded-lg border border-border/50 bg-background px-3 py-2 text-sm" /><select v-model="filter" class="rounded-lg border border-border/50 bg-background px-3 py-2 text-sm"><option value="all">全部状态</option><option value="healthy">正常</option><option value="failed">故障</option><option value="unknown">当前未知</option></select>
+     <button v-if="canAddModel" type="button" class="rounded-lg border border-border/50 px-3 text-sm text-primary disabled:opacity-50" :disabled="editingDisabled" @click="addModel(customModel); filter = 'all'">{{ t('admin.modelSettings.addModel') }}</button>
+   </div>
+   <div v-if="allowlistConnectionId" :class="['space-y-2 border-b border-border/50 pb-3 mb-3', !inline && 'px-5']">
+     <div v-if="allowlist" class="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs">
+       <span class="font-medium">{{ t('admin.modelSettings.onlySelected') }}</span>
+       <span class="text-muted-foreground">{{ t('admin.modelSettings.modelCount', { count: selected.length }) }}</span>
+       <button type="button" class="text-primary disabled:opacity-50" :disabled="editingDisabled || !selectableModels.size" @click="selectAll">{{ t('admin.modelSettings.selectAll') }}</button>
+       <button type="button" class="text-primary disabled:opacity-50" :disabled="editingDisabled || !selectableModels.size" @click="invert">{{ t('admin.modelSettings.invertAll') }}</button>
+       <button v-if="!isMedia && allowlist.enabled" type="button" class="text-primary disabled:opacity-50" :disabled="editingDisabled || !restrict" @click="removeRestriction">{{ t('admin.modelSettings.removeRestriction') }}</button>
+       <label class="flex cursor-pointer items-center gap-1.5">
+         <input v-model="onlySelected" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
+         {{ t('admin.modelSettings.showSelected') }}
+       </label>
+       <button type="button" class="rounded-md bg-primary px-2.5 py-1.5 font-medium text-primary-foreground disabled:opacity-50" :disabled="editingDisabled || !allowlistChanged || invalidEmptySelection || loading" @click="saveAllowlist">
+         {{ t(allowlistSaving ? 'admin.modelSettings.saving' : 'admin.modelSettings.saveAccount') }}
+       </button>
+       <span v-if="allowlistSaved && !allowlistChanged" role="status" class="text-emerald-600 dark:text-emerald-400">{{ t('admin.modelSettings.saved') }}</span>
+     </div>
+     <p v-if="allowlistLoading" class="text-xs text-muted-foreground">{{ t('admin.modelSettings.loading') }}</p>
+     <p v-if="allowlistError" role="alert" class="text-xs text-destructive">{{ allowlistError }}</p>
+     <button v-if="allowlistError && !allowlist" type="button" class="text-xs text-primary" @click="retryAllowlist">{{ t('admin.modelSettings.retry') }}</button>
+     <p v-if="isMedia && !selectableModels.size" class="text-xs text-muted-foreground">{{ t('admin.modelSettings.mediaEmpty') }}</p>
+     <p v-if="catalogWarning" class="text-xs text-muted-foreground">{{ catalogWarning }}</p>
+     <p v-if="allowlistChanged && invalidEmptySelection" class="text-xs text-destructive">{{ t('admin.modelSettings.selectAtLeastOne') }}</p>
+   </div>
    <p v-if="activeCheckError || error" role="alert" class="px-5 pb-3 text-sm text-red-500">{{activeCheckError || error}}</p>
    <div :class="inline?'pb-4':'min-h-0 flex-1 overflow-auto px-5 pb-4'">
     <template v-if="references.length"><h4 class="mb-2 text-sm font-medium text-muted-foreground">线路状态</h4><div class="mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2"><article v-for="m in references" :key="m.id" class="min-w-0 rounded-lg border border-border/50 px-3 py-2.5"><div class="mb-2 flex justify-between gap-3 text-sm"><span class="min-w-0 break-words font-medium">{{m.model}}</span><span class="shrink-0 text-xs" :class="color(reportedStatus(m))" :title="m.message">{{statusLabel(m)}}</span></div><ModelStatusStrip :points="m.timeline" :status="reportedStatus(m)" :availability="m.availability" :latency-ms="m.latencyMs" hide-details hide-metrics /></article></div></template>
-    <div :class="['grid grid-cols-1 gap-2',!inline&&'sm:grid-cols-2']"><article v-for="m in visible" :key="m.model" class="min-w-0 rounded-lg border border-border/50 px-3 py-2.5"><div class="mb-2 flex min-w-0 flex-wrap items-start justify-between gap-2 text-sm"><span class="min-w-0 break-words font-medium" :title="m.model">{{m.model}}</span><span class="shrink-0 text-xs" :class="color(currentStatus(m))" :title="currentCheck(m)?.message||m.message">{{currentLabel(m)}}</span><button v-if="selectable && m.source!=='catalog'" type="button" class="shrink-0 text-xs text-primary" @click="emit('selectModel',m.model)">设为主检测</button><button v-if="groupId && m.model !== '__other__'" type="button" class="shrink-0 text-xs text-primary" @click="testingModel = { model: m.model }">测试此模型</button></div><ModelStatusStrip :points="displayPoints(m)" :status="m.status" :availability="m.availability" :latency-ms="m.latencyMs" :ping-ms="m.pingMs" :throughput="m.throughput" hide-details hide-metrics /></article></div>
-    <p v-if="!visible.length" class="py-6 text-center text-sm text-muted-foreground">{{loading?'读取中…':'上游未报告该分组的模型状态'}}</p>
+    <div :class="['grid grid-cols-1 gap-2',!inline&&'sm:grid-cols-2']">
+     <article v-for="m in visible" :key="m.model" class="min-w-0 rounded-lg border border-border/50 px-3 py-2.5">
+       <div class="mb-2 flex min-w-0 flex-wrap items-start justify-between gap-2 text-sm">
+         <label v-if="allowlist && m.model !== '__other__'" class="flex min-w-0 items-start gap-2" :class="selectableModels.has(m.model) && !editingDisabled && 'cursor-pointer'" :title="selectableModels.has(m.model) ? m.model : t('admin.modelSettings.mediaProtocolMissing')">
+           <input type="checkbox" class="mt-0.5 h-4 w-4 shrink-0 accent-primary" :checked="isSelected(m.model)" :disabled="editingDisabled || !selectableModels.has(m.model)" @change="setSelected(m.model, ($event.target as HTMLInputElement).checked)" />
+           <span class="min-w-0 break-all font-medium">{{ m.model }}</span>
+         </label>
+         <span v-else class="min-w-0 break-words font-medium" :title="m.model">{{ m.model }}</span>
+         <span class="shrink-0 text-xs" :class="color(currentStatus(m))" :title="currentCheck(m)?.message||m.message">{{currentLabel(m)}}</span>
+         <button v-if="selectable && m.source!=='catalog'" type="button" class="shrink-0 text-xs text-primary" @click="emit('selectModel',m.model)">设为主检测</button>
+         <button v-if="groupId && m.model !== '__other__'" type="button" class="shrink-0 text-xs text-primary" @click="testingModel = { model: m.model }">测试此模型</button>
+       </div>
+       <ModelStatusStrip :points="displayPoints(m)" :status="m.status" :availability="m.availability" :latency-ms="m.latencyMs" :ping-ms="m.pingMs" :throughput="m.throughput" hide-details hide-metrics />
+     </article>
+    </div>
+    <p v-if="!visible.length" class="py-6 text-center text-sm text-muted-foreground">{{loading?'读取中…':rows.length ? t('admin.modelSettings.noModels') : '上游未报告该分组的模型状态'}}</p>
 
    </div>
    <footer :class="['flex shrink-0 items-center justify-between gap-3 border-t border-border/50 py-3 text-xs text-muted-foreground',!inline&&'px-5']"><span>共 {{filtered.length}} 个模型</span><div class="flex shrink-0 items-center gap-3"><button type="button" :disabled="page<=1" @click="page--">上一页</button><span>{{page}} / {{Math.max(1,Math.ceil(filtered.length/25))}}</span><button type="button" :disabled="page*25>=filtered.length" @click="page++">下一页</button></div></footer>

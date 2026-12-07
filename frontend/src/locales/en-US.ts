@@ -129,6 +129,12 @@ export default {
       loading: 'Loading settings…',
       retry: 'Retry',
       onlySelected: 'Allow only selected models',
+      selectAll: 'Select all',
+      invertAll: 'Invert selection',
+      removeRestriction: 'Remove model restriction',
+      showSelected: 'Show selected only',
+      catalogUnavailable: 'Could not read the model catalog. Showing reported and previously saved models.',
+      mediaProtocolMissing: 'This media model has no protocol template on this account',
       saveAccount: 'Save account model settings',
       saveGroup: 'Save group settings',
       saved: 'Saved',
@@ -740,6 +746,13 @@ export default {
           cancel: 'Cancel',
           save: 'Save'
         },
+      latency: {
+        title: 'API latency',
+        measure: 'Measure API latency',
+        pending: 'Measuring…',
+        failed: 'Measurement failed',
+        description: 'Measure the server round trip to the models endpoint at {url}. Click to measure again.',
+      },
       modal: {
         title: 'Add Upstream Site',
         editTitle: 'Edit Upstream Site',

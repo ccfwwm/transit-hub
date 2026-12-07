@@ -31,6 +31,7 @@ func RegisterRoutes(mux *http.ServeMux, service *Service, accounts HandlerAccoun
 	mux.HandleFunc("POST /api/upstream-sites/sync-all", handler.syncAll)
 	mux.HandleFunc("GET /api/upstream-sites/sync-stream", handler.syncStream)
 	mux.HandleFunc("POST /api/upstream-sites/{id}/relogin", handler.relogin)
+	mux.HandleFunc("POST /api/upstream-sites/{id}/api-latency", handler.apiLatency)
 	mux.HandleFunc("PUT /api/upstream-sites/", handler.update)
 	mux.HandleFunc("PATCH /api/upstream-sites/", handler.update)
 	mux.HandleFunc("POST /api/upstream-sites/", handler.sync)

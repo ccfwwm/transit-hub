@@ -129,6 +129,12 @@ export default {
       loading: '正在读取设置…',
       retry: '重试',
       onlySelected: '仅允许所选模型',
+      selectAll: '全选',
+      invertAll: '反选全部',
+      removeRestriction: '取消模型限制',
+      showSelected: '只看已勾选',
+      catalogUnavailable: '模型目录读取失败，当前使用状态列表和已保存的模型。',
+      mediaProtocolMissing: '此账号尚未配置该媒体模型的协议模板',
       saveAccount: '保存账号模型设置',
       saveGroup: '保存分组设置',
       saved: '已保存',
@@ -740,6 +746,13 @@ export default {
           cancel: '取消',
           save: '保存'
         },
+      latency: {
+        title: 'API 延时',
+        measure: '测 API 延时',
+        pending: '测量中…',
+        failed: '测量失败',
+        description: '从服务器探测 {url} 的模型列表接口，点击重新测量',
+      },
       modal: {
         title: '新增上游站点',
         editTitle: '修改上游站点',

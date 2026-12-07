@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import GroupModelStatus from '../components/GroupModelStatus.vue'
 import PrimaryModelPicker from '../components/PrimaryModelPicker.vue'
-import ForwardingModelAllowlist from '../components/ForwardingModelAllowlist.vue'
 import { computed, ref, watch } from 'vue'
 import GroupAPIAddress from '../components/GroupAPIAddress.vue'
 import GroupBindingList from '../components/GroupBindingList.vue'
@@ -922,7 +921,6 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
               <div class="min-w-0 space-y-4">
           <GroupAPIAddress :site-id="connectingRate.siteId" :group-id="connectingRate.groupId" :account-api-url="editingConnection?.upstreamApiUrl" />
           <PrimaryModelPicker v-model="connectTestModel" :site-id="connectingRate.siteId" :group-id="connectingRate.groupId || ''" :connection-id="editingConnection?.id" :key-id="connectMode === 'bind' ? selectedKeyId : undefined" :disabled="isActionLoading" />
-          <ForwardingModelAllowlist v-if="adminPlatform === 'sub2api' && editingConnection?.adminAccountId" :key="editingConnection.id" :connection-id="editingConnection.id" :site-id="connectingRate.siteId" :group-id="connectingRate.groupId || ''" :disabled="isActionLoading" />
           <label class="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/50 bg-surface px-4 py-3 text-sm"><span>倍率大于等于分组时仍允许启用</span><input v-model="connectAllowHigherRate" type="checkbox" class="h-4 w-4 shrink-0 accent-blue-600" /></label>
 
           <div v-if="!editingConnectionGroups" class="flex items-center gap-1 rounded-xl bg-surface border border-border/50 p-1">
@@ -1073,7 +1071,7 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
           </div>
 
               </div>
-              <div class="min-w-0 border-t border-border/50 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0"><GroupModelStatus inline upstream-only summary selectable :site-id="connectingRate.siteId" :group-id="connectingRate.groupId" :group-name="connectingRate.groupName" :multiplier="connectingRate.currentMultiplier" :rule-id="editingConnection?.id" :model-id="connectTestModel" @select-model="connectTestModel = $event" /></div>
+              <div class="min-w-0 border-t border-border/50 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0"><GroupModelStatus inline upstream-only summary selectable :site-id="connectingRate.siteId" :group-id="connectingRate.groupId" :group-name="connectingRate.groupName" :multiplier="connectingRate.currentMultiplier" :rule-id="editingConnection?.id" :model-id="connectTestModel" :allowlist-connection-id="adminPlatform === 'sub2api' && editingConnection?.adminAccountId ? editingConnection.id : undefined" :allowlist-disabled="isActionLoading" @select-model="connectTestModel = $event" /></div>
             </div>
           </div>
           <div class="flex shrink-0 justify-end gap-2 border-t border-border/50 bg-card px-6 py-4">

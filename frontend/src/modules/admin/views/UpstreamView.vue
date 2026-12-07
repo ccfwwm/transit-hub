@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import DomainAllowlist from '../components/DomainAllowlist.vue'
 import PrimaryModelPicker from '../components/PrimaryModelPicker.vue'
-import ForwardingModelAllowlist from '../components/ForwardingModelAllowlist.vue'
 import MonitorProfileEditor from '../components/MonitorProfileEditor.vue'
 import StatusSourceControl from '../components/StatusSourceControl.vue'
 import GroupModelStatus from '../components/GroupModelStatus.vue'
@@ -17,7 +16,7 @@ import type { UpstreamGroupInfo as PreviewGroup } from '../types/upstream'
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Search, Plus, CheckCircle2, XCircle, X, Loader2, AlertCircle, Trash2, Edit2, LayoutGrid, List, RefreshCw, Settings2, LogIn, Shield, KeyRound } from 'lucide-vue-next'
+import { Activity, Search, Plus, CheckCircle2, XCircle, X, Loader2, AlertCircle, Trash2, Edit2, LayoutGrid, List, RefreshCw, Settings2, LogIn, Shield, KeyRound } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -54,6 +53,53 @@ let snapshotLoading = false
 const minimumRefreshInterval = 60
 
 const viewMode = ref<'card' | 'list'>('card')
+type APILatency = { latencyMs: number; statusCode: number; checkedAt: string }
+const latencyBySite = ref(new Map<string, {
+  baseURL: string; pending: boolean; result?: APILatency; error?: string
+}>())
+const apiBase = (site: UpstreamSite) => site.settings.defaultApiUrl || site.baseUrl
+
+function latencyState(site: UpstreamSite) {
+  const state = latencyBySite.value.get(site.id)
+  return state?.baseURL === apiBase(site) ? state : undefined
+}
+
+function latencyLabel(site: UpstreamSite) {
+  const state = latencyState(site)
+  if (state?.pending) return t('admin.upstream.latency.pending')
+  if (state?.error) return t('admin.upstream.latency.failed')
+  if (!state?.result) return t('admin.upstream.latency.measure')
+  const { latencyMs, statusCode } = state.result
+  const time = latencyMs < 1 ? '<1 ms' : `${latencyMs} ms`
+  return statusCode === 401 || (statusCode >= 200 && statusCode < 300)
+    ? time
+    : `${time} · HTTP ${statusCode}`
+}
+
+function latencyTitle(site: UpstreamSite) {
+  const state = latencyState(site)
+  if (state?.error) return state.error
+  const description = t('admin.upstream.latency.description', { url: apiBase(site) })
+  if (!state?.result) return description
+  const { checkedAt, statusCode } = state.result
+  return `${description} · HTTP ${statusCode} · ${new Date(checkedAt).toLocaleTimeString()}`
+}
+
+async function measureLatency(site: UpstreamSite) {
+  if (latencyState(site)?.pending) return
+  const baseURL = apiBase(site)
+  const request = { baseURL, pending: true }
+  latencyBySite.value.set(site.id, request)
+  const current = latencyBySite.value.get(site.id)
+  try {
+    const result = await operationJSON<APILatency>(`/upstream-sites/${encodeURIComponent(site.id)}/api-latency`, { method: 'POST' })
+    if (latencyBySite.value.get(site.id) === current) latencyBySite.value.set(site.id, { baseURL, pending: false, result })
+  } catch (error) {
+    if (latencyBySite.value.get(site.id) !== current) return
+    latencyBySite.value.set(site.id, { baseURL, pending: false, error: error instanceof Error ? error.message : t('admin.upstream.latency.failed') })
+  }
+}
+
 const realConnections = ref<RealConnection[]>([])
 const ownGroups = ref<MySiteMappingOwnGroupOption[]>([])
 const isGroupActionLoading = ref(false)
@@ -692,14 +738,20 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
-            <div
-              class="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium border shrink-0"
-              :class="statusClasses[site.status]"
-            >
-              <Loader2 v-if="site.status === 'connecting' || site.status === 'syncing'" class="w-3 h-3 animate-spin" />
-              <CheckCircle2 v-else-if="site.status === 'connected'" class="w-3 h-3" />
-              <XCircle v-else class="w-3 h-3" />
-              {{ statusLabel(site.status) }}
+            <div class="flex shrink-0 flex-col items-end gap-1.5">
+              <div class="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium border" :class="statusClasses[site.status]">
+                <Loader2 v-if="site.status === 'connecting' || site.status === 'syncing'" class="w-3 h-3 animate-spin" />
+                <CheckCircle2 v-else-if="site.status === 'connected'" class="w-3 h-3" />
+                <XCircle v-else class="w-3 h-3" />
+                {{ statusLabel(site.status) }}
+              </div>
+              <button type="button" class="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2 py-1 text-xs tabular-nums hover:border-primary/50 disabled:opacity-60"
+                :class="latencyState(site)?.error ? 'text-destructive' : 'text-muted-foreground'" :title="latencyTitle(site)"
+                :disabled="latencyState(site)?.pending" @click="measureLatency(site)">
+                <Loader2 v-if="latencyState(site)?.pending" class="h-3 w-3 animate-spin" />
+                <Activity v-else class="h-3 w-3" />
+                <span aria-live="polite">{{ latencyLabel(site) }}</span>
+              </button>
             </div>
           </div>
         </div>
@@ -827,6 +879,7 @@ onBeforeUnmount(() => {
               <th class="px-6 py-4 font-medium">{{ t('admin.upstream.fields.siteName') }}</th>
               <th class="px-6 py-4 font-medium">{{ t('admin.upstream.fields.platform') }}</th>
               <th class="px-6 py-4 font-medium">{{ t('admin.upstream.status.connected') }}</th>
+              <th class="px-4 py-4 font-medium whitespace-nowrap">{{ t('admin.upstream.latency.title') }}</th>
               <th class="px-6 py-4 font-medium">{{ t('admin.upstream.fields.balance') }}</th>
               <th class="px-6 py-4 font-medium">{{ t('admin.upstream.fields.todayConsume') }}</th>
               <th class="px-6 py-4 font-medium">{{ t('admin.upstream.fields.historyRecharge') }}</th>
@@ -883,6 +936,15 @@ onBeforeUnmount(() => {
                 >
                   {{ t(siteSyncStates.get(site.id)?.errorKey || site.errorKey || 'admin.upstream.syncStream.error') }}
                 </p>
+              </td>
+              <td class="px-4 py-4">
+                <button type="button" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border/60 px-2 py-1 text-xs tabular-nums hover:border-primary/50 disabled:opacity-60"
+                  :class="latencyState(site)?.error ? 'text-destructive' : 'text-muted-foreground'" :title="latencyTitle(site)"
+                  :disabled="latencyState(site)?.pending" @click="measureLatency(site)">
+                  <Loader2 v-if="latencyState(site)?.pending" class="h-3 w-3 animate-spin" />
+                  <Activity v-else class="h-3 w-3" />
+                  <span aria-live="polite">{{ latencyLabel(site) }}</span>
+                </button>
               </td>
               <td class="px-6 py-4">
                 <div class="flex flex-col gap-0.5">
@@ -978,7 +1040,7 @@ onBeforeUnmount(() => {
               </td>
             </tr>
             <tr v-if="filteredSites.length === 0">
-              <td colspan="7" class="px-6 py-12 text-center text-muted-foreground">
+              <td colspan="8" class="px-6 py-12 text-center text-muted-foreground">
                 {{ t('admin.upstream.empty.description') }}
               </td>
             </tr>
@@ -1172,7 +1234,6 @@ onBeforeUnmount(() => {
           <div class="min-w-0">
           <GroupAPIAddress v-if="groupActionSite && groupActionGroup" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :account-api-url="actionConnection?.upstreamApiUrl" />
           <PrimaryModelPicker v-if="groupActionSite && groupActionGroup" :key="`${groupActionSite.id}:${groupActionGroup.id}`" v-model="groupActionTestModel" class="mt-4" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :connection-id="actionConnection?.id" :disabled="isGroupActionLoading" />
-          <ForwardingModelAllowlist v-if="adminPlatform === 'sub2api' && actionConnection?.adminAccountId && groupActionSite && groupActionGroup" :key="actionConnection.id" class="mt-4" :connection-id="actionConnection.id" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :disabled="isGroupActionLoading" />
           <label class="mt-4 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/50 bg-surface px-4 py-3 text-sm"><span>倍率大于等于分组时仍允许启用</span><input v-model="groupActionAllowHigherRate" type="checkbox" :disabled="isGroupActionLoading" class="h-4 w-4 shrink-0 accent-blue-600" /></label>
           <template v-if="actionConnection">
             <div class="mt-4 rounded-xl border border-border/60 p-3">
@@ -1244,7 +1305,7 @@ onBeforeUnmount(() => {
             </div>
           </template>
           </div>
-          <GroupModelStatus v-if="groupActionSite && groupActionGroup" inline selectable upstream-only summary class="min-w-0 border-t border-border/50 pt-4 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :group-name="groupActionGroup.name" :model-id="groupActionTestModel" :multiplier="groupActionGroup.multiplier == null ? null : groupActionGroup.multiplier * (groupActionSite.rechargeRate ?? 1)" :rule-id="actionConnection?.id" @select-model="groupActionTestModel = $event" />
+          <GroupModelStatus v-if="groupActionSite && groupActionGroup" inline selectable upstream-only summary class="min-w-0 border-t border-border/50 pt-4 lg:border-l lg:border-t-0 lg:pl-5 lg:pt-0" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :group-name="groupActionGroup.name" :model-id="groupActionTestModel" :multiplier="groupActionGroup.multiplier == null ? null : groupActionGroup.multiplier * (groupActionSite.rechargeRate ?? 1)" :rule-id="actionConnection?.id" :allowlist-connection-id="adminPlatform === 'sub2api' && actionConnection?.adminAccountId ? actionConnection.id : undefined" :allowlist-disabled="isGroupActionLoading" @select-model="groupActionTestModel = $event" />
           </div>
         </div>
       </div>
