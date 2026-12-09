@@ -253,8 +253,8 @@ func TestAutomaticKeyAuditUsesWorkspaceInterval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.Exec(ctx, `CREATE TABLE upstream_sites(id text,user_id text,admin_account_id text,platform text);
-		INSERT INTO upstream_sites VALUES('s','u','w','sub2api');
+	if _, err = db.Exec(ctx, `CREATE TABLE upstream_sites(id text,user_id text,admin_account_id text,platform text,settings jsonb NOT NULL DEFAULT '{}');
+		INSERT INTO upstream_sites(id,user_id,admin_account_id,platform) VALUES('s','u','w','sub2api');
 		INSERT INTO key_security_site_refresh VALUES('u','w','s',now()-interval '6 minutes')`); err != nil {
 		t.Fatal(err)
 	}

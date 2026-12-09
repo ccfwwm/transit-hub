@@ -539,7 +539,7 @@ func (s *HealthService) fetch(ctx context.Context, site Site, source string) ([]
 	opts := newAPIRequestOptions(session)
 	opts.Context = ctx
 	if site.Platform == PlatformSub2API {
-		opts = requestOptions{AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: site.SkipTLSVerify || session.InsecureSkipTLS, Context: ctx}
+		opts = requestOptions{Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: site.SkipTLSVerify || session.InsecureSkipTLS, Context: ctx}
 	}
 	path := "/api/v1/channel-monitors"
 	if source == "sub2api_v2" {
@@ -581,6 +581,9 @@ func (s *HealthService) fetch(ctx context.Context, site Site, source string) ([]
 	}
 }
 func (s *HealthService) Refresh(ctx context.Context, site Site, force bool) error {
+	if site.IsDisabled() {
+		return ErrSiteDisabled
+	}
 	if s.AfterRefresh != nil {
 		defer s.AfterRefresh(ctx, site.UserID, site.AdminAccountID, site.ID)
 	}
@@ -597,6 +600,9 @@ func (s *HealthService) Refresh(ctx context.Context, site Site, force bool) erro
 		sources = []string{profile.Template}
 	}
 	for _, source := range sources {
+		if site.IsDisabled() {
+			return ErrSiteDisabled
+		}
 		var next time.Time
 		if !force && s.db.QueryRow(ctx, `SELECT next_probe FROM upstream_health_capabilities WHERE site_id=$1 AND source=$2 AND coalesce(payload->>'profileHash','')=$3`, site.ID, source, profileHash).Scan(&next) == nil && time.Now().Before(next) {
 			continue
@@ -604,7 +610,7 @@ func (s *HealthService) Refresh(ctx context.Context, site Site, force bool) erro
 		items, err := s.fetch(ctx, site, source)
 		if re, ok := err.(*RequestError); ok && re.HTTPStatus == http.StatusUnauthorized {
 			// Refresh is attempted once, only after an authentication response.
-			if site.Session != nil {
+			if site.Session != nil && !site.IsDisabled() {
 				if session, e := s.platform.RefreshSession(*site.Session); e == nil {
 					previous := *site.Session
 					site.Session = &session
@@ -620,6 +626,9 @@ func (s *HealthService) Refresh(ctx context.Context, site Site, force bool) erro
 					}
 				}
 			}
+		}
+		if site.IsDisabled() {
+			return ErrSiteDisabled
 		}
 		if !strings.HasPrefix(site.ID, "preview_") && s.expectedHealthHash(ctx, site.UserID, site.AdminAccountID, site.ID) != profileHash {
 			return nil
@@ -830,6 +839,11 @@ func (s *HealthService) Start(ctx context.Context) {
 				sem := make(chan struct{}, 4)
 				done := make(chan struct{}, len(sites))
 				for _, site := range sites {
+					s.sites.trackSiteAvailability(&site)
+					if site.IsDisabled() {
+						done <- struct{}{}
+						continue
+					}
 					sem <- struct{}{}
 					go func(site Site) {
 						defer func() { <-sem; done <- struct{}{} }()

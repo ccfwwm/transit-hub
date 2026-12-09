@@ -14,7 +14,10 @@ import (
 // FetchAPIKeyModelIDs reads the model directory exposed to this exact Key.
 // A directory entry is not health evidence and never triggers a generation.
 func (s *PlatformService) FetchAPIKeyModelIDs(ctx context.Context, o APIKeyProbeOptions) ([]string, error) {
-	r, err := s.httpClient.requestJSON(apiProbeURL(o.BaseURL, "/v1/models"), requestOptions{Context: ctx, AccessToken: o.APIKey, TokenType: "Bearer", InsecureSkipTLS: o.InsecureSkipTLS})
+	if o.siteDisabled {
+		return nil, ErrSiteDisabled
+	}
+	r, err := s.httpClient.requestJSON(apiProbeURL(o.BaseURL, "/v1/models"), requestOptions{Context: ctx, Availability: o.availability, AccessToken: o.APIKey, TokenType: "Bearer", InsecureSkipTLS: o.InsecureSkipTLS})
 	if err != nil {
 		return nil, err
 	}

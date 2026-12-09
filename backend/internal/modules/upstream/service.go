@@ -18,6 +18,7 @@ const (
 type SiteRepository interface {
 	ListSites(ctx context.Context) ([]Site, error)
 	ListSitesForUser(ctx context.Context, userID string) ([]Site, error)
+	SetSiteDisabled(ctx context.Context, uid, aid, id string, disabled bool) error
 	SaveSite(ctx context.Context, site Site) error
 	DeleteSite(ctx context.Context, userID string, id string) error
 }
@@ -44,6 +45,7 @@ type Service struct {
 	accounts        AdminAccountResolver
 	refreshConfig   RefreshConfig
 	timers          map[string]*time.Timer
+	disabledSites   sync.Map
 	mu              sync.Mutex
 	// AfterSync 在站点同步成功后被调用，传入同步前后的指标数据。
 	// 由系统设置模块注入，用于余额预警和倍率变更检测。
@@ -137,6 +139,7 @@ func (s *Service) RestoreSavedSites(ctx context.Context) error {
 			continue
 		}
 		site := &sites[i]
+		s.trackSiteAvailability(site)
 		if err := s.cache.Set(ctx, site); err != nil {
 			return err
 		}
@@ -152,7 +155,7 @@ func (s *Service) List(ctx context.Context, userID string) []Response {
 	if err != nil {
 		return nil
 	}
-	sites, err := s.cache.ListByUser(ctx, userID)
+	sites, err := s.cachedSites(ctx, userID)
 	if err != nil {
 		log.Printf("upstream list: cache read failed user_id=%s err=%v", userID, err)
 		return nil
@@ -162,7 +165,7 @@ func (s *Service) List(ctx context.Context, userID string) []Response {
 		if site.AdminAccountID != adminAccountID {
 			continue
 		}
-		responses = append(responses, toResponse(site))
+		responses = append(responses, siteListResponse(site))
 	}
 	return responses
 }
@@ -170,7 +173,7 @@ func (s *Service) List(ctx context.Context, userID string) []Response {
 // ListForAccount 按指定 adminAccountID 列出站点，供后台调度等跨工作区内部流程使用。
 // 与 List 不同：不依赖当前工作区上下文，而是显式传入 adminAccountID。
 func (s *Service) ListForAccount(ctx context.Context, userID, adminAccountID string) []Response {
-	sites, err := s.cache.ListByUser(ctx, userID)
+	sites, err := s.cachedSites(ctx, userID)
 	if err != nil {
 		log.Printf("upstream list-for-account: cache read failed user_id=%s err=%v", userID, err)
 		return nil
@@ -180,7 +183,7 @@ func (s *Service) ListForAccount(ctx context.Context, userID, adminAccountID str
 		if site.AdminAccountID != adminAccountID {
 			continue
 		}
-		responses = append(responses, toResponse(site))
+		responses = append(responses, siteListResponse(site))
 	}
 	return responses
 }
@@ -188,7 +191,7 @@ func (s *Service) ListForAccount(ctx context.Context, userID, adminAccountID str
 // FetchGroupDailyStats 获取指定站点的分组每日统计数据。
 // 从缓存读取站点会话和分组列表，调用平台 API 获取统计数据。
 func (s *Service) FetchGroupDailyStats(ctx context.Context, userID string, id string) ([]GroupDailyStat, error) {
-	site, err := s.cache.Get(ctx, id)
+	site, err := s.GetSite(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -202,12 +205,18 @@ func (s *Service) FetchGroupDailyStats(ctx context.Context, userID string, id st
 	if site.AdminAccountID != aid {
 		return nil, newRequestError(ErrorNotFound, "")
 	}
+	if site.IsDisabled() {
+		return nil, ErrSiteDisabled
+	}
 	session := *site.Session
 	groups := append([]GroupInfo(nil), site.Metrics.Groups...)
 
 	refreshedSession, err := s.platformService.RefreshSession(session)
 	if err != nil {
 		return nil, err
+	}
+	if site.IsDisabled() {
+		return nil, ErrSiteDisabled
 	}
 	var stats []GroupDailyStat
 	if refreshedSession.Platform == PlatformNewAPI {
@@ -222,7 +231,7 @@ func (s *Service) FetchGroupDailyStats(ctx context.Context, userID string, id st
 	}
 
 	// 将刷新后的会话写回缓存和数据库。
-	site, err = s.cache.Get(ctx, id)
+	site, err = s.GetSite(ctx, id)
 	if err == nil && site != nil && site.UserID == userID {
 		site.Session = &refreshedSession
 		_ = s.cache.Set(ctx, site)
@@ -240,14 +249,14 @@ func (s *Service) KeyUsageToday(ctx context.Context, userID string) ([]KeyUsageT
 	if err != nil {
 		return nil, err
 	}
-	sites, err := s.cache.ListByUser(ctx, userID)
+	sites, err := s.cachedSites(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
 
 	targets := make([]*Site, 0, len(sites))
 	for _, site := range sites {
-		if site.AdminAccountID != adminAccountID || site.Session == nil || site.RechargeRate <= 0 || site.Status != StatusConnected {
+		if site.AdminAccountID != adminAccountID || site.IsDisabled() || site.Session == nil || site.RechargeRate <= 0 || site.Status != StatusConnected {
 			continue
 		}
 		targets = append(targets, site)
@@ -265,6 +274,9 @@ func (s *Service) KeyUsageToday(ctx context.Context, userID string) ([]KeyUsageT
 			defer wg.Done()
 			defer func() { <-sem }()
 
+			if site.IsDisabled() {
+				return
+			}
 			session := *site.Session
 			groups := append([]GroupInfo(nil), site.Metrics.Groups...)
 
@@ -274,6 +286,9 @@ func (s *Service) KeyUsageToday(ctx context.Context, userID string) ([]KeyUsageT
 				return
 			}
 
+			if site.IsDisabled() {
+				return
+			}
 			keyUsageCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 			stats, fetchErr := s.platformService.FetchKeyUsageTodayWithContext(keyUsageCtx, refreshedSession, groups)
 			cancel()
@@ -283,7 +298,7 @@ func (s *Service) KeyUsageToday(ctx context.Context, userID string) ([]KeyUsageT
 			}
 
 			// 将刷新后的会话写回缓存和数据库，与 FetchGroupDailyStats 的写回模式一致。
-			if cached, cacheErr := s.cache.Get(ctx, site.ID); cacheErr == nil && cached != nil && cached.UserID == site.UserID {
+			if cached, cacheErr := s.GetSite(ctx, site.ID); cacheErr == nil && cached != nil && cached.UserID == site.UserID {
 				cached.Session = &refreshedSession
 				_ = s.cache.Set(ctx, cached)
 				_ = s.saveSite(ctx, cached)
@@ -326,7 +341,7 @@ func (s *Service) BalanceBreakdown(ctx context.Context, userID string) ([]Balanc
 	if err != nil {
 		return nil, err
 	}
-	sites, err := s.cache.ListByUser(ctx, userID)
+	sites, err := s.cachedSites(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -457,7 +472,7 @@ func (s *Service) Update(ctx context.Context, userID string, id string, dto Upda
 		return Response{}, err
 	}
 
-	site, err := s.cache.Get(ctx, id)
+	site, err := s.GetSite(ctx, id)
 	if err != nil {
 		return Response{}, err
 	}
@@ -502,23 +517,29 @@ func (s *Service) Update(ctx context.Context, userID string, id string, dto Upda
 	}
 	shouldRelogin := strings.TrimSpace(dto.Password) != "" || strings.TrimSpace(dto.AccessToken) != "" || strings.TrimSpace(dto.RefreshToken) != ""
 
+	if shouldRelogin && site.IsDisabled() {
+		return Response{}, ErrSiteDisabled
+	}
 	if shouldRelogin {
 		// 先保存基本字段更新到缓存。
 		_ = s.cache.Set(ctx, site)
 
 		log.Printf("[upstream] 更新站点登录开始 id=%s name=%s url=%s", id, dto.Name, dto.SiteURL)
-		result, loginErr := s.updateLogin(dto)
+		result, loginErr := s.updateLogin(site.availability, dto)
 		if loginErr != nil {
 			log.Printf("[upstream] 更新站点登录失败 id=%s name=%s err=%v", id, dto.Name, loginErr)
 		} else {
 			log.Printf("[upstream] 更新站点登录成功 id=%s name=%s", id, dto.Name)
 		}
 		// 重新读取缓存，确认站点未被删除。
-		site, err = s.cache.Get(ctx, id)
+		site, err = s.GetSite(ctx, id)
 		if err != nil || site == nil || site.UserID != userID {
 			return Response{}, newRequestError(ErrorNotFound, "")
 		}
 
+		if site.IsDisabled() {
+			return toResponse(site), ErrSiteDisabled
+		}
 		if loginErr != nil {
 			site.Status = StatusError
 			key := errorKey(loginErr)
@@ -573,7 +594,7 @@ func (s *Service) Update(ctx context.Context, userID string, id string, dto Upda
 	}
 
 	// 重新读取确保返回最新状态。
-	site, err = s.cache.Get(ctx, id)
+	site, err = s.GetSite(ctx, id)
 	if err != nil || site == nil || site.UserID != userID {
 		return Response{}, newRequestError(ErrorNotFound, "")
 	}
@@ -594,11 +615,11 @@ func (s *Service) createLogin(dto CreateRequest) (LoginResult, error) {
 	return s.platformService.LoginWithOptions(dto.SiteURL, dto.Platform, dto.Account, dto.Password, dto.SkipTLSVerify, dto.LoginAgreementRevision)
 }
 
-func (s *Service) updateLogin(dto UpdateRequest) (LoginResult, error) {
+func (s *Service) updateLogin(availability *siteAvailability, dto UpdateRequest) (LoginResult, error) {
 	if normalizedAuthMode(dto.AuthMode) == AuthModeToken {
-		return s.platformService.LoginWithTokenOptions(dto.SiteURL, dto.Platform, dto.Account, dto.AccessToken, dto.RefreshToken, dto.TokenType, dto.SkipTLSVerify)
+		return s.platformService.loginWithTokenAvailability(availability, dto.SiteURL, dto.Platform, dto.Account, dto.AccessToken, dto.RefreshToken, dto.TokenType, dto.SkipTLSVerify)
 	}
-	return s.platformService.LoginWithOptions(dto.SiteURL, dto.Platform, dto.Account, dto.Password, dto.SkipTLSVerify, dto.LoginAgreementRevision)
+	return s.platformService.loginWithAvailability(availability, dto.SiteURL, dto.Platform, dto.Account, dto.Password, dto.SkipTLSVerify, dto.LoginAgreementRevision)
 }
 
 func normalizedAuthMode(authMode AuthMode) AuthMode {
@@ -610,7 +631,7 @@ func normalizedAuthMode(authMode AuthMode) AuthMode {
 
 // Sync 手动触发单个站点的同步。
 func (s *Service) Sync(ctx context.Context, userID string, id string) (Response, error) {
-	site, err := s.cache.Get(ctx, id)
+	site, err := s.GetSite(ctx, id)
 	if err != nil {
 		return Response{}, err
 	}
@@ -634,13 +655,13 @@ func (s *Service) RefreshSite(ctx context.Context, id string) (*Site, error) {
 	if _, err := s.sync(ctx, id); err != nil {
 		return nil, err
 	}
-	return s.cache.Get(ctx, id)
+	return s.GetSite(ctx, id)
 }
 
 // SyncAll 并发同步指定用户当前工作区的所有站点。
 // 有会话的站点并行同步，无会话的直接返回当前状态。
 func (s *Service) SyncAll(ctx context.Context, userID string) ([]Response, error) {
-	sites, err := s.cache.ListByUser(ctx, userID)
+	sites, err := s.cachedSites(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +677,7 @@ func (s *Service) SyncAll(ctx context.Context, userID string) ([]Response, error
 		if site.AdminAccountID != adminAccountID {
 			continue
 		}
-		if site.Session == nil {
+		if site.Session == nil || site.IsDisabled() {
 			responses = append(responses, toResponse(site))
 			continue
 		}
@@ -672,7 +693,7 @@ func (s *Service) SyncAll(ctx context.Context, userID string) ([]Response, error
 			response, err := s.sync(ctx, id)
 			if err != nil {
 				// 同步失败时返回缓存中的当前状态。
-				if cached, cacheErr := s.cache.Get(ctx, id); cacheErr == nil && cached != nil {
+				if cached, cacheErr := s.GetSite(ctx, id); cacheErr == nil && cached != nil {
 					response = toResponse(cached)
 				}
 				results[index] = response
@@ -693,7 +714,7 @@ func (s *Service) SyncAll(ctx context.Context, userID string) ([]Response, error
 // Relogin explicitly starts a password login using the server-only stored
 // credential. It never returns the password or session to the caller.
 func (s *Service) Relogin(ctx context.Context, userID, id string) (Response, error) {
-	site, err := s.cache.Get(ctx, id)
+	site, err := s.GetSite(ctx, id)
 	if err != nil {
 		return Response{}, err
 	}
@@ -715,7 +736,7 @@ func (s *Service) Relogin(ctx context.Context, userID, id string) (Response, err
 func (s *Service) SyncAllStream(ctx context.Context, userID string, emit SyncEventCallback) error {
 	const maxConcurrency = 5
 
-	sites, err := s.cache.ListByUser(ctx, userID)
+	sites, err := s.cachedSites(ctx, userID)
 	if err != nil {
 		return err
 	}
@@ -738,7 +759,7 @@ func (s *Service) SyncAllStream(ctx context.Context, userID string, emit SyncEve
 		if site.AdminAccountID != adminAccountID {
 			continue
 		}
-		if site.Session == nil {
+		if site.Session == nil || site.IsDisabled() {
 			resp := toResponse(site)
 			safeEmit(SyncEvent{Event: SyncEventDone, SiteID: site.ID, Site: &resp})
 			continue
@@ -767,7 +788,7 @@ func (s *Service) SyncAllStream(ctx context.Context, userID string, emit SyncEve
 			response, syncErr := s.sync(ctx, id)
 			if syncErr != nil || response.Status == StatusError {
 				log.Printf("[upstream-stream] 同步失败 id=%s err=%v", id, syncErr)
-				if cached, cacheErr := s.cache.Get(ctx, id); cacheErr == nil && cached != nil {
+				if cached, cacheErr := s.GetSite(ctx, id); cacheErr == nil && cached != nil {
 					response = toResponse(cached)
 				}
 				key := errorKey(syncErr)
@@ -789,7 +810,7 @@ func (s *Service) SyncAllStream(ctx context.Context, userID string, emit SyncEve
 
 // sync 执行单个站点的同步流程：刷新会话 → 拉取最新指标 → 更新缓存和数据库。
 func (s *Service) sync(ctx context.Context, id string) (Response, error) {
-	site, err := s.cache.Get(ctx, id)
+	site, err := s.GetSite(ctx, id)
 	if err != nil {
 		return Response{}, err
 	}
@@ -797,15 +818,20 @@ func (s *Service) sync(ctx context.Context, id string) (Response, error) {
 		return Response{}, newRequestError(ErrorNotFound, "")
 	}
 
-	// 标记为同步中。
-	site.Status = StatusSyncing
-	site.ErrorKey = nil
-	_ = s.cache.Set(ctx, site)
+	if site.IsDisabled() {
+		return toResponse(site), ErrSiteDisabled
+	}
+
+	site.availability.syncing.Add(1)
+	defer site.availability.syncing.Add(-1)
 	session := *site.Session
 
 	// 刷新会话并拉取指标（无锁操作，可能耗时较长）。
 	refreshedSession, refreshErr := s.platformService.RefreshSession(session)
 	metrics := Metrics{}
+	if site.IsDisabled() {
+		return toResponse(site), ErrSiteDisabled
+	}
 	if refreshErr == nil {
 		metrics, refreshErr = s.platformService.FetchMetrics(refreshedSession)
 	}
@@ -816,9 +842,13 @@ func (s *Service) sync(ctx context.Context, id string) (Response, error) {
 	}
 
 	// 重新读取站点确认仍存在（可能在同步期间被删除）。
-	site, err = s.cache.Get(ctx, id)
+	site, err = s.GetSite(ctx, id)
 	if err != nil || site == nil {
 		return Response{}, newRequestError(ErrorNotFound, "")
+	}
+
+	if site.IsDisabled() {
+		return toResponse(site), ErrSiteDisabled
 	}
 
 	// 在覆盖前保存旧指标，用于同步后的预警检测。
@@ -857,7 +887,7 @@ func (s *Service) sync(ctx context.Context, id string) (Response, error) {
 }
 
 func (s *Service) tryAutomaticRelogin(ctx context.Context, site *Site) (Response, bool, error) {
-	if s.credentials == nil || site == nil || !site.CanRelogin {
+	if s.credentials == nil || site == nil || site.IsDisabled() || !site.CanRelogin {
 		return Response{}, false, nil
 	}
 	credential, ok, err := s.credentials.LoadPassword(ctx, site.UserID, site.AdminAccountID, site.ID)
@@ -886,8 +916,14 @@ func (s *Service) relogin(ctx context.Context, site *Site, automatic bool) (Resp
 	if !ok || strings.TrimSpace(credential.Password) == "" {
 		return Response{}, newRequestError(ErrorCredentialsUnavailable, "")
 	}
+	if site.IsDisabled() {
+		return toResponse(site), ErrSiteDisabled
+	}
 	oldMetrics := site.Metrics
-	result, loginErr := s.platformService.LoginWithOptions(site.BaseURL, site.RequestedPlatform, site.Account, credential.Password, site.SkipTLSVerify, credential.LoginAgreementRevision)
+	result, loginErr := s.platformService.loginWithAvailability(site.availability, site.BaseURL, site.RequestedPlatform, site.Account, credential.Password, site.SkipTLSVerify, credential.LoginAgreementRevision)
+	if site.IsDisabled() {
+		return toResponse(site), ErrSiteDisabled
+	}
 	if loginErr != nil {
 		key := errorKey(loginErr)
 		site.Status = StatusError
@@ -953,7 +989,7 @@ func snapshotGroups(groups []GroupInfo) []SnapshotGroup {
 // 先从缓存和定时器中移除，再删除 PostgreSQL 记录。
 // 数据库删除失败时回滚缓存。
 func (s *Service) Remove(ctx context.Context, userID string, id string) error {
-	site, err := s.cache.Get(ctx, id)
+	site, err := s.GetSite(ctx, id)
 	if err != nil {
 		return err
 	}
@@ -982,6 +1018,13 @@ func (s *Service) Remove(ctx context.Context, userID string, id string) error {
 	if err := s.deleteSite(ctx, userID, id); err != nil {
 		s.restoreSite(ctx, id, &removedSite)
 		return err
+	}
+	if site.availability != nil {
+		site.availability.Lock()
+		site.availability.disabled = true
+		site.availability.cancel()
+		site.availability.Unlock()
+		s.disabledSites.Delete(id)
 	}
 	if err := s.clearPasswordCredential(ctx, &removedSite); err != nil {
 		// The site is already deleted and its credential is no longer reachable.
@@ -1038,7 +1081,7 @@ func (s *Service) Close() {
 // 调用方必须持有 s.mu 锁。
 func (s *Service) scheduleSyncLocked(id string, site *Site) {
 	s.clearTimerLocked(id)
-	if !s.refreshConfig.Enabled || site == nil || site.Session == nil {
+	if !s.refreshConfig.Enabled || site == nil || site.IsDisabled() || site.Session == nil {
 		return
 	}
 	delay := s.refreshConfig.Interval
@@ -1139,7 +1182,7 @@ func validateUpdate(dto UpdateRequest) error {
 
 // UpdateSettings 更新站点级预警覆盖配置，不触发重新登录或同步。
 func (s *Service) UpdateSettings(ctx context.Context, userID string, siteID string, dto SiteSettings) (Response, error) {
-	site, err := s.cache.Get(ctx, siteID)
+	site, err := s.GetSite(ctx, siteID)
 	if err != nil {
 		return Response{}, err
 	}
@@ -1178,12 +1221,14 @@ func (s *Service) UpdateSettings(ctx context.Context, userID string, siteID stri
 
 // GetSite 根据 ID 获取站点（供 alert 逻辑读取站点级配置）。
 func (s *Service) GetSite(ctx context.Context, siteID string) (*Site, error) {
-	return s.cache.Get(ctx, siteID)
+	site, err := s.cache.Get(ctx, siteID)
+	s.trackSiteAvailability(site)
+	return site, err
 }
 
 // MonitorSites reads the workspace's site snapshot in one cache batch.
 func (s *Service) MonitorSites(ctx context.Context, userID, adminID string) (map[string]*Site, error) {
-	sites, err := s.cache.ListByUser(ctx, userID)
+	sites, err := s.cachedSites(ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -1196,7 +1241,18 @@ func (s *Service) MonitorSites(ctx context.Context, userID, adminID string) (map
 	return result, nil
 }
 
+func siteListResponse(site *Site) Response {
+	response := toResponse(site)
+	if !response.Settings.Disabled && site.availability != nil && site.availability.syncing.Load() > 0 {
+		response.Status = StatusSyncing
+		response.ErrorKey = nil
+	}
+	return response
+}
+
 func toResponse(site *Site) Response {
+	settings := site.Settings
+	settings.Disabled = site.IsDisabled()
 	return Response{
 		ID:                site.ID,
 		UserID:            site.UserID,
@@ -1211,7 +1267,7 @@ func toResponse(site *Site) Response {
 		Status:            site.Status,
 		ErrorKey:          site.ErrorKey,
 		Metrics:           site.Metrics,
-		Settings:          site.Settings,
+		Settings:          settings,
 		LastSyncedAt:      site.LastSyncedAt,
 		CanRelogin:        site.CanRelogin,
 	}

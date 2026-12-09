@@ -354,6 +354,9 @@ func (s *Service) RealConnect(ctx context.Context, userID string, req RealConnec
 		return RealConnectResponse{}, requestError(ErrorRequest)
 	}
 
+	if upstreamSite.IsDisabled() {
+		return RealConnectResponse{}, upstream.ErrSiteDisabled
+	}
 	groupType, multiplierDisplay := resolveGroupInfo(upstreamSite.Metrics.Groups, req.UpstreamGroupID)
 	requestedGroupType := normalizeConnectionGroupType(req.GroupType)
 	if (groupType == "" || strings.Contains(groupType, ",")) && requestedGroupType != "" {
@@ -747,6 +750,9 @@ func (s *Service) ListUpstreamKeys(ctx context.Context, userID string, siteID st
 	if err != nil || upstreamSite == nil || upstreamSite.Session == nil || upstreamSite.UserID != userID || upstreamSite.AdminAccountID != aid {
 		return nil, requestError(ErrorRequest)
 	}
+	if upstreamSite.IsDisabled() {
+		return nil, upstream.ErrSiteDisabled
+	}
 	session := *upstreamSite.Session
 	var keys []upstream.Sub2APIKeyItem
 	switch session.Platform {
@@ -780,6 +786,9 @@ func (s *Service) RealBind(ctx context.Context, userID string, req RealBindReque
 	upstreamSite, err := s.upstreamLookup.GetSite(ctx, req.UpstreamSiteID)
 	if err != nil || upstreamSite == nil || upstreamSite.UserID != userID || upstreamSite.AdminAccountID != adminAccountID {
 		return RealConnectResponse{}, requestError(ErrorRequest)
+	}
+	if upstreamSite.IsDisabled() {
+		return RealConnectResponse{}, upstream.ErrSiteDisabled
 	}
 	if s.keyManagement != nil {
 		state, err := s.authenticatedState(ctx, userID, adminAccountID)
@@ -816,6 +825,12 @@ func (s *Service) RealBind(ctx context.Context, userID string, req RealBindReque
 					return RealConnectResponse{}, fmt.Errorf("该自有分组已对接此上游分组")
 				}
 			}
+		} else {
+			unlockKey, err := s.keyManagement.lockOperation(ctx, "key-security|"+req.UpstreamSiteID+"|"+strings.TrimSpace(req.UpstreamKeyID))
+			if err != nil {
+				return RealConnectResponse{}, err
+			}
+			defer unlockKey()
 		}
 	}
 
@@ -1145,6 +1160,9 @@ func (s *Service) RealDisconnect(ctx context.Context, userID string, req RealDis
 		upstreamSite, err := s.upstreamLookup.GetSite(ctx, conn.UpstreamSiteID)
 		if err != nil || upstreamSite == nil || upstreamSite.UserID != userID || upstreamSite.AdminAccountID != adminAccountID || upstreamSite.Session == nil {
 			return requestError(ErrorRequest)
+		}
+		if upstreamSite.IsDisabled() {
+			return upstream.ErrSiteDisabled
 		}
 		upstreamSession := *upstreamSite.Session
 

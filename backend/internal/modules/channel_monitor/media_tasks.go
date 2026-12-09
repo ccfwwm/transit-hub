@@ -180,6 +180,9 @@ func (s *Service) executeMedia(store DurableMediaStore, task MediaTask, conn my_
 		}
 		conn, site = *current, *currentSite
 	}
+	if site.IsDisabled() {
+		return
+	}
 	result, err := s.platform.ProbeUpstreamConnection(ctx, site, conn, o)
 	if result.TaskID != "" {
 		task.TaskID = result.TaskID
@@ -282,6 +285,9 @@ func (s *Service) authorizeMediaSubmission(ctx context.Context, store DurableMed
 	if site == nil || upstream.EffectiveAPIURL(*site, conn.UpstreamGroupID, conn.UpstreamAPIURL) != task.Options.APIURL {
 		return block("上游接口地址已变更")
 	}
+	if site.IsDisabled() {
+		return nil, nil, upstream.ErrSiteDisabled
+	}
 	if balance := convertedBalance(site); balance != nil && *balance < rule.BalanceThreshold {
 		return block("余额低于阈值")
 	}
@@ -353,7 +359,7 @@ func (s *Service) recoverMediaTasks(ctx context.Context) {
 			continue
 		}
 		site, e := s.upstreams.GetSite(ctx, conn.UpstreamSiteID)
-		if e != nil || site == nil {
+		if e != nil || site == nil || site.IsDisabled() {
 			continue
 		}
 		s.queueMediaPoll(task.Key, func() { s.executeMedia(store, task, *conn, *site, task.Options, true) })

@@ -32,6 +32,7 @@ func RegisterRoutes(mux *http.ServeMux, service *Service, accounts HandlerAccoun
 	mux.HandleFunc("GET /api/upstream-sites/sync-stream", handler.syncStream)
 	mux.HandleFunc("POST /api/upstream-sites/{id}/relogin", handler.relogin)
 	mux.HandleFunc("POST /api/upstream-sites/{id}/api-latency", handler.apiLatency)
+	mux.HandleFunc("PATCH /api/upstream-sites/{id}/availability", handler.siteAvailability)
 	mux.HandleFunc("PUT /api/upstream-sites/", handler.update)
 	mux.HandleFunc("PATCH /api/upstream-sites/", handler.update)
 	mux.HandleFunc("POST /api/upstream-sites/", handler.sync)
@@ -267,6 +268,10 @@ func writeWorkspaceError(w http.ResponseWriter, err error) {
 }
 
 func writeUpstreamError(w http.ResponseWriter, err error) {
+	if errors.Is(err, ErrSiteDisabled) {
+		httpjson.WriteError(w, http.StatusConflict, ErrSiteDisabled.Error())
+		return
+	}
 	if err != nil && strings.Contains(err.Error(), "adminAccounts") {
 		httpjson.WriteError(w, http.StatusConflict, err.Error())
 		return

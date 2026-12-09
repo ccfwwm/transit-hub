@@ -10,6 +10,9 @@ import (
 // Read-only group directory fallback when no Key exists yet. A directory does
 // not establish health and does not create a temporary credential.
 func (s *PlatformService) FetchGroupModelIDs(ctx context.Context, site Site, groupID string) ([]string, error) {
+	if site.IsDisabled() {
+		return nil, ErrSiteDisabled
+	}
 	if site.Session == nil {
 		return nil, fmt.Errorf("上游未登录")
 	}
@@ -19,7 +22,7 @@ func (s *PlatformService) FetchGroupModelIDs(ctx context.Context, site Site, gro
 	path := "/api/pricing"
 	if session.Platform == PlatformSub2API {
 		path = "/api/v1/groups/available"
-		opts = requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: site.SkipTLSVerify || session.InsecureSkipTLS}
+		opts = requestOptions{Context: ctx, Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: site.SkipTLSVerify || session.InsecureSkipTLS}
 	}
 	r, e := s.httpClient.requestJSON(strings.TrimRight(site.BaseURL, "/")+path, opts)
 	seen := map[string]bool{}

@@ -113,7 +113,7 @@ func (m *KeyManagement) buildBindingPlans(ctx context.Context, uid, aid, onlySit
 		}
 		site := sites[conn.UpstreamSiteID]
 		plan := bindingPlan{ID: conn.ID, SiteID: conn.UpstreamSiteID, AccountName: conn.AdminAccountName, Targets: []bindingTarget{}}
-		if site == nil || site.Session == nil {
+		if site == nil || site.IsDisabled() || site.Session == nil {
 			plan.Error = "上游站点或会话不可用"
 			plans = append(plans, plan)
 			continue

@@ -1670,6 +1670,17 @@ func workspaceKey(userID, adminAccountID string) string {
 	return strings.TrimSpace(userID) + "|" + strings.TrimSpace(adminAccountID)
 }
 
+func (s *Service) skipDisabledUpstream(ctx context.Context, rule Rule, reason string) (Result, error) {
+	if reason != "scheduled" {
+		return Result{}, upstream.ErrSiteDisabled
+	}
+	now := time.Now()
+	next := now.Add(time.Duration(rule.CheckIntervalMinutes) * time.Minute)
+	rule.NextCheckAt = &next
+	rule.UpdatedAt = now
+	return Result{}, s.store.UpdateRule(ctx, rule)
+}
+
 func (s *Service) runRuleLegacy(ctx context.Context, rule Rule, reason string) (Result, error) {
 	started := time.Now()
 	result := Result{
@@ -1760,6 +1771,9 @@ func (s *Service) runRuleLegacy(ctx context.Context, rule Rule, reason string) (
 	}
 	if site == nil {
 		return finish(StatusFailed, false, "上游站点不存在", nil, "")
+	}
+	if site.IsDisabled() {
+		return s.skipDisabledUpstream(ctx, rule, reason)
 	}
 	if refreshedSite, refreshErr := s.refreshSiteBalanceIfStale(ctx, site, testModelConfig.BalanceRefreshIntervalMinutes); refreshErr != nil {
 		message := "余额刷新失败：" + refreshErr.Error()

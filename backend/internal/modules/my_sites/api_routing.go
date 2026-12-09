@@ -110,6 +110,9 @@ func (a *APIRouting) scan(ctx context.Context) error {
 	return nil
 }
 func (a *APIRouting) queue(ctx context.Context, s upstream.Site, force bool) error {
+	if s.IsDisabled() {
+		return nil
+	}
 	conns, e := a.sites.connRepository.ListRealConnections(ctx, s.UserID, s.AdminAccountID)
 	if e != nil {
 		return e
@@ -162,6 +165,9 @@ func (a *APIRouting) run(ctx context.Context, uid, aid, id string, raw json.RawM
 	s, e := a.sites.upstreamLookup.GetSite(ctx, t.SiteID)
 	if e != nil || s == nil || s.UserID != uid || s.AdminAccountID != aid {
 		return jobs.Outcome{Value: map[string]string{"status": "removed"}}, nil
+	}
+	if s.IsDisabled() {
+		return jobs.Outcome{}, upstream.ErrSiteDisabled
 	}
 	currentURL, _ := upstream.NormalizeRoutingURL(upstream.EffectiveAPIURL(*s, c.UpstreamGroupID, ""))
 	targetURL, _ := upstream.NormalizeRoutingURL(t.URL)
@@ -222,6 +228,10 @@ func (a *APIRouting) sync(w http.ResponseWriter, r *http.Request) {
 	s, e := a.sites.upstreamLookup.GetSite(r.Context(), req.SiteID)
 	if e != nil || s == nil || s.UserID != uid || s.AdminAccountID != aid {
 		httpjson.WriteError(w, 404, "上游不存在")
+		return
+	}
+	if s.IsDisabled() {
+		httpjson.WriteError(w, http.StatusConflict, upstream.ErrSiteDisabled.Error())
 		return
 	}
 	if e = a.queue(r.Context(), *s, true); e != nil {

@@ -90,6 +90,7 @@ func NewKeySecurity(db *pgxpool.Pool, s *Service, p *upstream.KeyPolicies, j *jo
 		return nil, e
 	}
 	j.Register("key_security", k.runTarget)
+	j.Register(boundKeyCleanupJob, k.runBoundKeyCleanup)
 	j.Register("key_security_scan", k.scanSite)
 	j.Register("key_security_bindings", func(ctx context.Context, uid, aid, id string, _ json.RawMessage) (jobs.Outcome, error) {
 		removed, cleanupErr := k.pruneDeletedBindings(ctx, uid, aid)
@@ -171,6 +172,9 @@ func (k *KeySecurity) ownedSite(ctx context.Context, uid, aid, id string) (*upst
 	s, e := k.sites.upstreamLookup.GetSite(ctx, id)
 	if e != nil || s == nil || s.UserID != uid || s.AdminAccountID != aid || s.Session == nil {
 		return nil, fmt.Errorf("上游不存在或未登录")
+	}
+	if s.IsDisabled() {
+		return nil, upstream.ErrSiteDisabled
 	}
 	return s, nil
 }
@@ -794,7 +798,7 @@ func (k *KeySecurity) scanSite(ctx context.Context, uid, aid, id string, raw jso
 	return jobs.Outcome{Value: map[string]any{"message": fmt.Sprintf("已选择 %d 个自有站绑定 Key", len(items)), "childJobId": j.ID}}, nil
 }
 func (k *KeySecurity) submitScan(ctx context.Context, uid, aid string, intervalMinutes int) (jobs.Job, error) {
-	rows, e := k.db.Query(ctx, `SELECT s.id FROM upstream_sites s WHERE s.user_id=$1 AND s.admin_account_id=$2 AND s.platform IN('sub2api','newapi')
+	rows, e := k.db.Query(ctx, `SELECT s.id FROM upstream_sites s WHERE s.user_id=$1 AND s.admin_account_id=$2 AND s.platform IN('sub2api','newapi') AND coalesce(s.settings->>'disabled','false')<>'true'
 		AND EXISTS(SELECT 1 FROM real_connections c WHERE c.user_id=s.user_id AND c.workspace_admin_account_id=s.admin_account_id AND c.upstream_site_id=s.id AND c.upstream_key_id<>'' AND c.admin_account_id<>'' AND c.upstream_key<>'')
 		AND ($3::int=0 OR NOT EXISTS(SELECT 1 FROM key_security_site_refresh f WHERE f.user_id=s.user_id AND f.admin_account_id=s.admin_account_id AND f.site_id=s.id AND f.queued_at>now()-make_interval(mins => $3)))`, uid, aid, intervalMinutes)
 	if e != nil {
@@ -819,6 +823,8 @@ func (k *KeySecurity) submitScan(ctx context.Context, uid, aid string, intervalM
 }
 
 func (k *KeySecurity) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/upstream-sites/{site}/bound-key-cleanup", k.boundKeyCleanup)
+	mux.HandleFunc("POST /api/upstream-sites/{site}/bound-key-cleanup", k.boundKeyCleanup)
 	mux.HandleFunc("POST /api/my-sites/key-security/site-whitelist", k.syncSiteWhitelist)
 	mux.HandleFunc("GET /api/my-sites/real-connections/{id}/key-whitelist", k.whitelistSwitch)
 	mux.HandleFunc("PUT /api/my-sites/real-connections/{id}/key-whitelist", k.whitelistSwitch)

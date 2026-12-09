@@ -93,6 +93,10 @@ func (s *HealthService) manualConnection(ctx context.Context, uid, aid string, s
 }
 
 func (s *HealthService) manualModelCatalog(w http.ResponseWriter, r *http.Request, uid, aid string, site *Site, sel manualModelSelection) {
+	if site.IsDisabled() {
+		writeUpstreamError(w, ErrSiteDisabled)
+		return
+	}
 	ctx := r.Context()
 	keyID, accountURL, err := s.manualConnection(ctx, uid, aid, site, sel)
 	if err != nil {
@@ -111,8 +115,8 @@ func (s *HealthService) manualModelCatalog(w http.ResponseWriter, r *http.Reques
 		}
 		secret, err := s.platform.KeySecret(ctx, *site.Session, keyID, record)
 		if err == nil {
-			models, err = s.platform.FetchAPIKeyModelIDs(ctx, APIKeyProbeOptions{APIKey: secret,
-				BaseURL: EffectiveAPIURL(*site, SecurityKeyGroup(site.Platform, record), accountURL), InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS})
+			models, err = s.platform.FetchAPIKeyModelIDs(ctx, site.GuardProbe(APIKeyProbeOptions{APIKey: secret,
+				BaseURL: EffectiveAPIURL(*site, SecurityKeyGroup(site.Platform, record), accountURL), InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS}))
 		}
 		if err != nil {
 			warning = "所选 Key 无法读取模型目录，可手动输入模型 ID"
@@ -308,8 +312,11 @@ func (s *HealthService) runManualModelTest(ctx context.Context, uid, aid, id str
 			Platform: draft.Session.Platform, Settings: draft.Settings, SkipTLSVerify: draft.SkipTLS}
 		err = nil
 	}
-	if err != nil || site.Session == nil {
+	if err != nil || site == nil || site.Session == nil {
 		return jobs.Outcome{}, fmt.Errorf("上游未连接，请恢复连接后重试任务")
+	}
+	if site.IsDisabled() {
+		return jobs.Outcome{}, ErrSiteDisabled
 	}
 	save := func(phase string) error {
 		task.Phase = phase
@@ -491,7 +498,7 @@ func (s *HealthService) manualTestProbeOptions(ctx context.Context, site *Site, 
 	if err != nil {
 		return APIKeyProbeOptions{}, fmt.Errorf("无法读取测试 Key 凭据")
 	}
-	return APIKeyProbeOptions{BaseURL: EffectiveAPIURL(*site, SecurityKeyGroup(site.Platform, record), accountURL), APIKey: key,
+	return site.GuardProbe(APIKeyProbeOptions{BaseURL: EffectiveAPIURL(*site, SecurityKeyGroup(site.Platform, record), accountURL), APIKey: key,
 		Platform: sel.Platform, ModelID: sel.Model, Mode: sel.Mode, Adapter: sel.Adapter, Seconds: sel.Seconds,
-		TaskID: taskID, IdempotencyKey: testID, InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS, VerifyOutput: true}, nil
+		TaskID: taskID, IdempotencyKey: testID, InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS, VerifyOutput: true}), nil
 }

@@ -152,6 +152,9 @@ func (s *HealthService) registerGroupKeyPolicies(mux *http.ServeMux, j *jobs.Ser
 		if e != nil {
 			return jobs.Outcome{}, e
 		}
+		if site.IsDisabled() {
+			return jobs.Outcome{}, ErrSiteDisabled
+		}
 		var exists bool
 		e = p.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM real_connections WHERE user_id=$1 AND workspace_admin_account_id=$2 AND upstream_site_id=$3 AND upstream_group_id=$4 AND upstream_key_id=$5)`, uid, aid, site.ID, req.GroupID, key).Scan(&exists)
 		if e != nil {

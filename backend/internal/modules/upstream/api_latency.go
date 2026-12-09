@@ -35,6 +35,10 @@ func (h *Handler) apiLatency(w http.ResponseWriter, r *http.Request) {
 		httpjson.WriteError(w, http.StatusNotFound, "上游不存在")
 		return
 	}
+	if site.IsDisabled() {
+		writeUpstreamError(w, ErrSiteDisabled)
+		return
+	}
 	base, err := NormalizeRoutingURL(EffectiveAPIURL(*site, "", ""))
 	if err != nil || base == "" {
 		httpjson.WriteError(w, http.StatusBadRequest, "上游 API 地址无效")
@@ -43,6 +47,12 @@ func (h *Handler) apiLatency(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(ctx, apiLatencyTimeout)
 	defer cancel()
+	ctx, release, err := site.availability.requestContext(ctx)
+	if err != nil {
+		writeUpstreamError(w, err)
+		return
+	}
+	defer release()
 	result, err := h.service.platformService.httpClient.measureAPILatency(ctx, base, site.SkipTLSVerify)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {

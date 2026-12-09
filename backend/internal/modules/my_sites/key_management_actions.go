@@ -285,10 +285,10 @@ func (m *KeyManagement) testKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	group := upstream.SecurityKeyGroup(site.Platform, record)
-	options := upstream.APIKeyProbeOptions{
+	options := site.GuardProbe(upstream.APIKeyProbeOptions{
 		BaseURL: upstream.EffectiveAPIURL(*site, group, ""), APIKey: secret,
 		InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS, ModelID: input.Model, Platform: input.ModelPlatform, Mode: "text",
-	}
+	})
 	if input.Execute {
 		if strings.TrimSpace(input.Model) == "" {
 			httpjson.WriteError(w, 400, "请选择要实际调用的模型")

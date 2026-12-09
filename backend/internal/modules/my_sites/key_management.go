@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -105,6 +106,9 @@ func (m *KeyManagement) owned(ctx context.Context, uid, aid, id string) (*upstre
 	if err != nil || site == nil || site.UserID != uid || site.AdminAccountID != aid || site.Session == nil {
 		return nil, fmt.Errorf("站点不存在或上游尚未登录")
 	}
+	if site.IsDisabled() {
+		return nil, upstream.ErrSiteDisabled
+	}
 	return site, nil
 }
 
@@ -115,6 +119,10 @@ func (m *KeyManagement) requestSite(w http.ResponseWriter, r *http.Request) (str
 		return "", "", nil
 	}
 	site, err := m.owned(r.Context(), uid, aid, r.PathValue("site"))
+	if errors.Is(err, upstream.ErrSiteDisabled) {
+		httpjson.WriteError(w, http.StatusConflict, err.Error())
+		return "", "", nil
+	}
 	if err != nil {
 		httpjson.WriteError(w, 404, err.Error())
 		return "", "", nil
@@ -230,6 +238,9 @@ func safeKeyEntry(site *upstream.Site, record map[string]any) keyEntry {
 }
 
 func (m *KeyManagement) inventory(ctx context.Context, site *upstream.Site) ([]keyEntry, error) {
+	if site.IsDisabled() {
+		return nil, upstream.ErrSiteDisabled
+	}
 	value, err := m.cached(ctx, inventoryCacheKey(site)+"/inventory", func(run context.Context) (any, error) {
 		records, err := m.platform.SecurityKeys(run, *site.Session)
 		if err != nil {
@@ -317,6 +328,10 @@ func (m *KeyManagement) listKeys(w http.ResponseWriter, r *http.Request) {
 		}
 		group.Go(func() error {
 			site := sites[metadata[i].ID]
+			if site.IsDisabled() {
+				metadata[i].Error = upstream.ErrSiteDisabled.Error()
+				return nil
+			}
 			if site.Session == nil {
 				metadata[i].Error = "上游尚未登录"
 				return nil

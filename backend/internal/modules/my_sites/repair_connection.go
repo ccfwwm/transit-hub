@@ -52,7 +52,7 @@ func (s *Service) RepairRealConnectionAccount(ctx context.Context, userID, conne
 	if err != nil {
 		return "", err
 	}
-	if site == nil || site.UserID != userID || site.AdminAccountID != workspace || strings.TrimSpace(site.BaseURL) == "" || strings.TrimSpace(conn.UpstreamKey) == "" || strings.TrimSpace(conn.GroupType) == "" {
+	if site == nil || site.IsDisabled() || site.UserID != userID || site.AdminAccountID != workspace || strings.TrimSpace(site.BaseURL) == "" || strings.TrimSpace(conn.UpstreamKey) == "" || strings.TrimSpace(conn.GroupType) == "" {
 		return "", requestError(ErrorRequest)
 	}
 	groups, err := s.platformService.FetchAdminAllGroups(state.Session)

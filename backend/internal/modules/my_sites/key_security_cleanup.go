@@ -49,7 +49,11 @@ func (k *KeySecurity) pruneDeletedBindings(ctx context.Context, uid, aid string,
 				continue
 			}
 		}
-		if c.AdminAccountID == "" {
+		pending, e := k.hasBoundKeyCleanup(ctx, c)
+		if e != nil {
+			return removed, e
+		}
+		if pending || c.AdminAccountID == "" {
 			continue
 		}
 		_, e = k.sites.platformService.FetchForwardingAccountDetail(ctx, session, c.AdminAccountID)
@@ -72,30 +76,19 @@ func (k *KeySecurity) removeDeletedBinding(ctx context.Context, c RealConnection
 	}
 	defer tx.Rollback(ctx)
 	// Refuse to race a binding reattachment or an accepted media operation.
-	var account string
-	e = tx.QueryRow(ctx, `SELECT admin_account_id FROM real_connections WHERE id=$1 AND user_id=$2 AND workspace_admin_account_id=$3 FOR UPDATE`, c.ID, c.UserID, c.WorkspaceAdminAccountID).Scan(&account)
+	var account, keyID string
+	e = tx.QueryRow(ctx, `SELECT admin_account_id, upstream_key_id FROM real_connections WHERE id=$1 AND user_id=$2 AND workspace_admin_account_id=$3 FOR UPDATE`, c.ID, c.UserID, c.WorkspaceAdminAccountID).Scan(&account, &keyID)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return nil
 	}
 	if e != nil {
 		return e
 	}
-	if account != c.AdminAccountID {
+	if account != c.AdminAccountID || keyID != c.UpstreamKeyID {
 		return fmt.Errorf("绑定已修改，未清理")
 	}
-	var mediaExists bool
-	if e = tx.QueryRow(ctx, `SELECT to_regclass('channel_monitor_media_tasks') IS NOT NULL`).Scan(&mediaExists); e != nil {
+	if e = checkBindingMediaTasks(ctx, tx, c.UserID, c.WorkspaceAdminAccountID, []string{c.ID}); e != nil {
 		return e
-	}
-	if mediaExists {
-		var active bool
-		e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM channel_monitor_media_tasks m JOIN channel_monitor_rules r ON r.id=m.rule_id WHERE r.connection_id=$1 AND r.user_id=$2 AND r.admin_account_id=$3 AND m.status IN('submitting','pending','unknown') AND m.created_at>now()-interval '60 minutes')`, c.ID, c.UserID, c.WorkspaceAdminAccountID).Scan(&active)
-		if e != nil {
-			return e
-		}
-		if active {
-			return fmt.Errorf("已删除账号仍有受理媒体任务，等待任务结束后清理")
-		}
 	}
 	ids := []string{c.ID}
 	var rulesExist bool
@@ -148,6 +141,15 @@ func (k *KeySecurity) removeDeletedBinding(ctx context.Context, c RealConnection
 	}
 	if _, e = tx.Exec(ctx, `DELETE FROM real_connections WHERE id=$1 AND user_id=$2 AND workspace_admin_account_id=$3 AND admin_account_id=$4`, c.ID, c.UserID, c.WorkspaceAdminAccountID, c.AdminAccountID); e != nil {
 		return e
+	}
+	if k.sites.keyManagement != nil {
+		for _, entry := range []struct{ table, column string }{
+			{"managed_binding_progress", "operation_id"}, {"managed_binding_names", "connection_id"}, {"managed_binding_splits", "connection_id"},
+		} {
+			if _, e = tx.Exec(ctx, `DELETE FROM `+entry.table+` WHERE user_id=$1 AND workspace_id=$2 AND `+entry.column+`=$3`, c.UserID, c.WorkspaceAdminAccountID, c.ID); e != nil {
+				return e
+			}
+		}
 	}
 	// No successor exists for a prepared rotation. Clear its temporary secrets.
 	if _, e = tx.Exec(ctx, `UPDATE key_security_rotations SET phase='cancelled',old_secret='',new_secret='',updated_at=now() WHERE user_id=$1 AND admin_account_id=$2 AND site_id=$3 AND old_key_id=$4 AND phase='prepared' AND new_key_id='' AND NOT EXISTS(SELECT 1 FROM real_connections WHERE user_id=$1 AND workspace_admin_account_id=$2 AND upstream_site_id=$3 AND upstream_key_id=$4)`, c.UserID, c.WorkspaceAdminAccountID, c.UpstreamSiteID, c.UpstreamKeyID); e != nil {
@@ -209,6 +211,13 @@ func (k *KeySecurity) pruneMissingUpstreamBindings(ctx context.Context, uid, aid
 		if c.UpstreamSiteID != site.ID || available[c.UpstreamKeyID] {
 			continue
 		}
+		pending, err := k.hasBoundKeyCleanup(ctx, c)
+		if err != nil {
+			return err
+		}
+		if pending || site.IsDisabled() {
+			continue
+		}
 		// A complete list plus an authenticated 404 is required. New API forks
 		// returning success:false/null instead of a 404 remain unresolved.
 		_, _, e = k.sites.platformService.ReadSecurityKey(ctx, *site.Session, c.UpstreamKeyID)
@@ -239,6 +248,11 @@ func (k *KeySecurity) QueueSiteAudit(ctx context.Context, uid, aid, site string)
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	if k.sites.upstreamLookup != nil {
+		if _, err := k.ownedSite(ctx, uid, aid, site); err != nil {
+			return
+		}
+	}
 	conn, unlock := k.lockAuditSchedule(ctx, uid, aid)
 	if conn == nil {
 		return

@@ -59,21 +59,25 @@ func (s *PlatformService) Login(baseURL string, platform Platform, account strin
 }
 
 func (s *PlatformService) LoginWithOptions(baseURL string, platform Platform, account string, password string, insecureSkipTLS bool, agreementRevision ...string) (LoginResult, error) {
+	return s.loginWithAvailability(nil, baseURL, platform, account, password, insecureSkipTLS, agreementRevision...)
+}
+
+func (s *PlatformService) loginWithAvailability(availability *siteAvailability, baseURL string, platform Platform, account string, password string, insecureSkipTLS bool, agreementRevision ...string) (LoginResult, error) {
 	normalizedURL, err := s.NormalizeURL(baseURL)
 	if err != nil {
 		return LoginResult{}, err
 	}
 	switch platform {
 	case PlatformNewAPI:
-		return s.loginNewAPI(normalizedURL, account, password, insecureSkipTLS)
+		return s.loginNewAPI(availability, normalizedURL, account, password, insecureSkipTLS)
 	case PlatformSub2API:
-		return s.loginSub2API(normalizedURL, account, password, insecureSkipTLS, agreementRevision...)
+		return s.loginSub2API(availability, normalizedURL, account, password, insecureSkipTLS, agreementRevision...)
 	default:
-		result, err := s.loginNewAPI(normalizedURL, account, password, insecureSkipTLS)
+		result, err := s.loginNewAPI(availability, normalizedURL, account, password, insecureSkipTLS)
 		if err == nil {
 			return result, nil
 		}
-		return s.loginSub2API(normalizedURL, account, password, insecureSkipTLS, agreementRevision...)
+		return s.loginSub2API(availability, normalizedURL, account, password, insecureSkipTLS, agreementRevision...)
 	}
 }
 
@@ -82,6 +86,10 @@ func (s *PlatformService) LoginWithToken(baseURL string, platform Platform, acco
 }
 
 func (s *PlatformService) LoginWithTokenOptions(baseURL string, platform Platform, account string, accessToken string, refreshToken string, tokenType string, insecureSkipTLS bool) (LoginResult, error) {
+	return s.loginWithTokenAvailability(nil, baseURL, platform, account, accessToken, refreshToken, tokenType, insecureSkipTLS)
+}
+
+func (s *PlatformService) loginWithTokenAvailability(availability *siteAvailability, baseURL string, platform Platform, account string, accessToken string, refreshToken string, tokenType string, insecureSkipTLS bool) (LoginResult, error) {
 	normalizedURL, err := s.NormalizeURL(baseURL)
 	if err != nil {
 		return LoginResult{}, err
@@ -99,6 +107,7 @@ func (s *PlatformService) LoginWithTokenOptions(baseURL string, platform Platfor
 	if platform == PlatformNewAPI {
 		session := Session{
 			Platform:        PlatformNewAPI,
+			availability:    availability,
 			BaseURL:         normalizedURL,
 			InsecureSkipTLS: insecureSkipTLS,
 			UserID:          strings.TrimSpace(account),
@@ -115,7 +124,7 @@ func (s *PlatformService) LoginWithTokenOptions(baseURL string, platform Platfor
 		}
 		return LoginResult{Platform: PlatformNewAPI, Session: session, Metrics: metrics}, nil
 	}
-	session := Session{Platform: PlatformSub2API, BaseURL: normalizedURL, InsecureSkipTLS: insecureSkipTLS, AccessToken: accessToken, RefreshToken: refreshToken, TokenType: tokenType}
+	session := Session{Platform: PlatformSub2API, availability: availability, BaseURL: normalizedURL, InsecureSkipTLS: insecureSkipTLS, AccessToken: accessToken, RefreshToken: refreshToken, TokenType: tokenType}
 	if session.RefreshToken != "" {
 		refreshedSession, err := s.refreshSub2APISession(session)
 		if err != nil {
@@ -140,6 +149,7 @@ func (s *PlatformService) RefreshSession(session Session) (Session, error) {
 		}
 		refreshed, err := s.refreshNewAPISession(session)
 		if err == nil {
+			refreshed.availability = session.availability
 			return refreshed, nil
 		}
 		if requestErr, ok := err.(*RequestError); ok {
@@ -161,6 +171,7 @@ func (s *PlatformService) RefreshSession(session Session) (Session, error) {
 	}
 	refreshed, err := s.refreshSub2APISession(session)
 	if err == nil {
+		refreshed.availability = session.availability
 		return refreshed, nil
 	}
 	if requestErr, ok := err.(*RequestError); ok && requestErr.MessageKey == ErrorAuth && strings.TrimSpace(session.AccessToken) != "" {
@@ -177,6 +188,8 @@ func (s *PlatformService) refreshNewAPISession(session Session) (Session, error)
 		return Session{}, newRequestError(ErrorAuth, PlatformNewAPI)
 	}
 	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/user/auth/refresh", requestOptions{
+		Availability: session.availability,
+
 		Method:          http.MethodPost,
 		Cookie:          session.Cookie,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -193,6 +206,8 @@ func (s *PlatformService) refreshNewAPISession(session Session) (Session, error)
 
 func (s *PlatformService) refreshSub2APISession(session Session) (Session, error) {
 	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/auth/refresh", requestOptions{
+		Availability: session.availability,
+
 		Method: http.MethodPost,
 		Body: map[string]string{
 			"refresh_token": session.RefreshToken,
@@ -220,7 +235,7 @@ func (s *PlatformService) refreshSub2APISession(session Session) (Session, error
 		next := time.Now().UnixMilli() + int64(*expiresIn*1000)
 		expiresAt = &next
 	}
-	return Session{Platform: PlatformSub2API, BaseURL: session.BaseURL, InsecureSkipTLS: session.InsecureSkipTLS, AccessToken: *accessToken, RefreshToken: refreshToken, TokenType: tokenType, ExpiresAt: expiresAt}, nil
+	return Session{Platform: PlatformSub2API, availability: session.availability, BaseURL: session.BaseURL, InsecureSkipTLS: session.InsecureSkipTLS, AccessToken: *accessToken, RefreshToken: refreshToken, TokenType: tokenType, ExpiresAt: expiresAt}, nil
 }
 
 func (s *PlatformService) FetchMetrics(session Session) (Metrics, error) {
@@ -257,7 +272,7 @@ func (s *PlatformService) LoginSub2APIAdmin(baseURL string, email string, passwo
 		return Session{}, err
 	}
 	log.Printf("my-sites sub2api admin login start base_url=%s email=%s", normalizedURL, email)
-	result, err := s.loginSub2API(normalizedURL, email, password, false)
+	result, err := s.loginSub2API(nil, normalizedURL, email, password, false)
 	if err != nil {
 		log.Printf("my-sites sub2api admin login failed base_url=%s email=%s err=%v", normalizedURL, email, err)
 		return Session{}, err
@@ -279,7 +294,7 @@ func (s *PlatformService) LoginNewAPIAdmin(baseURL string, username string, pass
 		return Session{}, err
 	}
 	log.Printf("new-api admin login start base_url=%s username=%s", normalizedURL, username)
-	result, err := s.loginNewAPI(normalizedURL, username, password, false)
+	result, err := s.loginNewAPI(nil, normalizedURL, username, password, false)
 	if err != nil {
 		log.Printf("new-api admin login failed base_url=%s username=%s err=%v", normalizedURL, username, err)
 		return Session{}, err
@@ -415,6 +430,8 @@ func (s *PlatformService) FetchSub2APIAdminUsageStats(session Session, startDate
 	}
 	statsURL := session.BaseURL + "/api/v1/admin/usage/stats?start_date=" + startDate + "&end_date=" + endDate
 	response, err := s.httpClient.requestJSON(statsURL, requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1125,8 +1142,9 @@ func (s *PlatformService) fetchNewAPIKeyUsageToday(ctx context.Context, session 
 	return stats, nil
 }
 
-func (s *PlatformService) loginNewAPI(baseURL string, username string, password string, insecureSkipTLS bool) (LoginResult, error) {
+func (s *PlatformService) loginNewAPI(availability *siteAvailability, baseURL string, username string, password string, insecureSkipTLS bool) (LoginResult, error) {
 	response, err := s.httpClient.requestJSON(baseURL+"/api/user/login", requestOptions{
+		Availability:    availability,
 		Method:          http.MethodPost,
 		Body:            map[string]string{"username": username, "password": password},
 		InsecureSkipTLS: insecureSkipTLS,
@@ -1145,6 +1163,7 @@ func (s *PlatformService) loginNewAPI(baseURL string, username string, password 
 		return LoginResult{}, err
 	}
 	session.InsecureSkipTLS = insecureSkipTLS
+	session.availability = availability
 	session.QuotaPerUnit = s.fetchNewAPIQuotaPerUnit(session)
 	metrics, err := s.fetchNewAPIMetrics(session, loginData)
 	if err != nil {
@@ -1197,7 +1216,7 @@ func newAPISessionFromResponse(baseURL string, response jsonResponse, previous .
 	return session, nil
 }
 
-func (s *PlatformService) loginSub2API(baseURL string, email string, password string, insecureSkipTLS bool, agreementRevision ...string) (LoginResult, error) {
+func (s *PlatformService) loginSub2API(availability *siteAvailability, baseURL string, email string, password string, insecureSkipTLS bool, agreementRevision ...string) (LoginResult, error) {
 	body := map[string]string{"email": email, "password": password}
 	// Reuse only the revision explicitly accepted by the operator. A newer
 	// agreement must surface to the UI instead of being silently accepted.
@@ -1205,6 +1224,7 @@ func (s *PlatformService) loginSub2API(baseURL string, email string, password st
 		body["login_agreement_revision"] = strings.TrimSpace(agreementRevision[0])
 	}
 	response, err := s.httpClient.requestJSON(baseURL+"/api/v1/auth/login", requestOptions{
+		Availability:    availability,
 		Method:          http.MethodPost,
 		Body:            body,
 		InsecureSkipTLS: insecureSkipTLS,
@@ -1230,7 +1250,7 @@ func (s *PlatformService) loginSub2API(baseURL string, email string, password st
 		next := time.Now().UnixMilli() + int64(*expiresIn*1000)
 		expiresAt = &next
 	}
-	session := Session{Platform: PlatformSub2API, BaseURL: baseURL, InsecureSkipTLS: insecureSkipTLS, AccessToken: *accessToken, RefreshToken: refreshToken, TokenType: tokenType, ExpiresAt: expiresAt}
+	session := Session{Platform: PlatformSub2API, availability: availability, BaseURL: baseURL, InsecureSkipTLS: insecureSkipTLS, AccessToken: *accessToken, RefreshToken: refreshToken, TokenType: tokenType, ExpiresAt: expiresAt}
 	metrics, err := s.fetchSub2APIMetrics(session)
 	if err != nil {
 		return LoginResult{}, err
@@ -1393,6 +1413,8 @@ func newAPIUserID(loginData map[string]any) string {
 
 func newAPIRequestOptions(session Session) requestOptions {
 	return requestOptions{
+		Availability: session.availability,
+
 		Cookie:          session.Cookie,
 		UserID:          session.UserID,
 		AccessToken:     session.AccessToken,
@@ -1402,7 +1424,7 @@ func newAPIRequestOptions(session Session) requestOptions {
 }
 
 func sub2APIRequestOptions(session Session) requestOptions {
-	return requestOptions{AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS}
+	return requestOptions{Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS}
 }
 
 func newAPIRequestOptionsWith(session Session, method string, body any) requestOptions {
@@ -1449,6 +1471,8 @@ func (s *PlatformService) ListSub2APIKeys(session Session) ([]Sub2APIKeyItem, er
 	response, err := s.httpClient.requestJSON(
 		session.BaseURL+"/api/v1/keys?page=1&page_size=100&sort_by=created_at&sort_order=desc",
 		requestOptions{
+			Availability: session.availability,
+
 			AccessToken:     session.AccessToken,
 			TokenType:       session.TokenType,
 			InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1498,6 +1522,8 @@ func (s *PlatformService) CreateSub2APIKey(session Session, name string, groupID
 		ips = whitelist[0]
 	}
 	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/keys", requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1539,6 +1565,8 @@ func (s *PlatformService) CreateSub2APIAdminAccount(session Session, payload map
 		return "", newRequestError(ErrorAuth, PlatformSub2API)
 	}
 	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts", requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1562,6 +1590,8 @@ func (s *PlatformService) ListSub2APIAdminAccounts(session Session) ([]Sub2APIAd
 	seen := map[string]bool{}
 	for page := 1; page <= 1000; page++ {
 		response, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts?page="+strconv.Itoa(page)+"&page_size=100", requestOptions{
+			Availability: session.availability,
+
 			AccessToken:     session.AccessToken,
 			TokenType:       session.TokenType,
 			InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1655,6 +1685,8 @@ func (s *PlatformService) DeleteSub2APIKey(session Session, keyID string) error 
 		return newRequestError(ErrorAuth, PlatformSub2API)
 	}
 	_, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/keys/"+keyID, requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1669,6 +1701,8 @@ func (s *PlatformService) DeleteSub2APIAdminAccount(session Session, accountID s
 		return newRequestError(ErrorAuth, PlatformSub2API)
 	}
 	_, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+accountID, requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1682,6 +1716,8 @@ func (s *PlatformService) SetSub2APIAdminAccountSchedulable(session Session, acc
 		return newRequestError(ErrorAuth, PlatformSub2API)
 	}
 	_, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+accountID+"/schedulable", requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1698,6 +1734,8 @@ func (s *PlatformService) UpdateSub2APIAdminAccountGroups(session Session, accou
 		return newRequestError(ErrorAuth, PlatformSub2API)
 	}
 	_, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+accountID, requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1712,6 +1750,8 @@ func (s *PlatformService) UpdateSub2APIAdminAccountPriority(session Session, acc
 		return newRequestError(ErrorAuth, PlatformSub2API)
 	}
 	_, err := s.requestPriorityJSON(session.BaseURL+"/api/v1/admin/accounts/"+accountID, requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -1726,6 +1766,8 @@ func (s *PlatformService) UpdateSub2APIAdminAccountPriority(session Session, acc
 	// A successful HTTP response is insufficient: older or incompatible upstreams
 	// can silently ignore updates. Read the persisted account value independently.
 	response, err := s.requestPriorityJSON(session.BaseURL+"/api/v1/admin/accounts/"+accountID, requestOptions{
+		Availability: session.availability,
+
 		AccessToken: session.AccessToken, TokenType: session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
 	})
@@ -1773,6 +1815,8 @@ func (s *PlatformService) TestSub2APIAdminAccount(session Session, accountID str
 	}
 	started := time.Now()
 	response, err := s.httpClient.requestText(session.BaseURL+"/api/v1/admin/accounts/"+accountID+"/test", requestOptions{
+		Availability: session.availability,
+
 		AccessToken:     session.AccessToken,
 		TokenType:       session.TokenType,
 		InsecureSkipTLS: session.InsecureSkipTLS,
@@ -2465,6 +2509,14 @@ func (s *PlatformService) updateNewAPIGroupRatio(session Session, groupName stri
 // not use the Sub2API admin account test endpoint, so routine health checks do
 // not create admin.accounts.test.create audit records.
 func (s *PlatformService) ProbeAPIKey(ctx context.Context, options APIKeyProbeOptions) (APIKeyProbeResult, error) {
+	if options.siteDisabled {
+		return APIKeyProbeResult{}, ErrSiteDisabled
+	}
+	ctx, release, err := options.availability.requestContext(ctx)
+	if err != nil {
+		return APIKeyProbeResult{}, err
+	}
+	defer release()
 	baseURL, err := s.NormalizeURL(options.BaseURL)
 	if err != nil {
 		return APIKeyProbeResult{}, err
@@ -2653,6 +2705,8 @@ func (s *PlatformService) ClearSub2APIAdminAccountExpiration(session Session, ac
 		return newRequestError(ErrorAuth, PlatformSub2API)
 	}
 	_, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+accountID, requestOptions{
+		Availability: session.availability,
+
 		AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS,
 		Method: http.MethodPut, Body: map[string]any{"expires_at": 0, "status": "active"},
 	})

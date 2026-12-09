@@ -11,7 +11,7 @@ const pending = ref<string[]>([])
 const error = ref('')
 const active = computed(() => operationJobs.value.filter(job => job.status === 'running').length)
 const labels: Record<string, string> = {
-  upstream_key_cleanup: '上游 Key 清理', managed_key_binding: 'Key 命名与拆分', membership_priority: '账号变动自动优先级',
+  upstream_key_cleanup: '上游 Key 清理', upstream_bound_key_cleanup: '上游已对接 Key 清理', managed_key_binding: 'Key 命名与拆分', membership_priority: '账号变动自动优先级',
   key_security_bindings: 'Key 绑定发现', key_security: 'Key 安全', key_security_scan: 'Key 白名单发现', monitor: '渠道操作',
   health_preview: '连接预览', health_probe: '模型预检', health_refresh: '状态同步', model_catalog: '模型目录',
   manual_upstream_model: '手动模型测试', upstream_api_sync: 'API 地址同步', monitor_bindings: '同步监控绑定',

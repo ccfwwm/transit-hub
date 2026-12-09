@@ -172,7 +172,7 @@ func (r *Repository) SaveSite(ctx context.Context, site Site) error {
 			error_key = EXCLUDED.error_key,
 			metrics = EXCLUDED.metrics,
 			session = EXCLUDED.session,
-			settings = EXCLUDED.settings,
+			settings = (EXCLUDED.settings - 'disabled') || jsonb_build_object('disabled', coalesce(upstream_sites.settings->'disabled', 'false'::jsonb)),
 			last_synced_at = EXCLUDED.last_synced_at,
 			can_relogin = EXCLUDED.can_relogin,
 			skip_tls_verify = EXCLUDED.skip_tls_verify,

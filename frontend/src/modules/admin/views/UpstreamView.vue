@@ -16,7 +16,7 @@ import type { UpstreamGroupInfo as PreviewGroup } from '../types/upstream'
 
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Activity, Search, Plus, CheckCircle2, XCircle, X, Loader2, AlertCircle, Trash2, Edit2, LayoutGrid, List, RefreshCw, Settings2, LogIn, Shield, KeyRound } from 'lucide-vue-next'
+import { Activity, Search, Plus, CheckCircle2, XCircle, X, Loader2, AlertCircle, Trash2, Edit2, LayoutGrid, List, RefreshCw, Settings2, LogIn, Shield, KeyRound, Power, ListX } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip } from '@/components/ui/tooltip'
@@ -34,9 +34,10 @@ import type { GroupRate } from '../types/groupRates'
 const { t } = useI18n()
 
 const searchQuery = ref('')
+const statusFilter = ref<'active' | 'disabled' | 'all'>('active')
 const domainsOpen = ref(false)
 const isAddModalOpen = ref(false)
-const { sites: upstreamSites, isAdding, isRefreshing, addErrorKey, connectedCount, siteSyncStates, syncingSiteIds, reloggingSiteIds, loadSites, updateSite, deleteSite, streamRefreshSites, refreshSingleSite, reloginSingleSite } = useUpstreamSites()
+const { sites: upstreamSites, isAdding, isRefreshing, addErrorKey, connectedCount, siteSyncStates, syncingSiteIds, reloggingSiteIds, loadSites, setSiteAvailability, updateSite, deleteSite, streamRefreshSites, refreshSingleSite, reloginSingleSite } = useUpstreamSites()
 const deletingSiteId = ref<string | null>(null)
 const deleteErrorKey = ref<string | null>(null)
 const editingSiteId = ref<string | null>(null)
@@ -322,12 +323,13 @@ const confirmDeleteSite = async () => {
   }
 }
 
+const enabledSiteCount = computed(() => upstreamSites.value.filter(site => !site.settings.disabled).length)
 const filteredSites = computed(() => {
-  if (!searchQuery.value) return upstreamSites.value
-  return upstreamSites.value.filter(site =>
-    site.name.toLowerCase().includes(searchQuery.value.toLowerCase())
-    || site.baseUrl.toLowerCase().includes(searchQuery.value.toLowerCase())
-  )
+  const query = searchQuery.value.toLowerCase().trim()
+  return upstreamSites.value.filter(site => {
+    if (statusFilter.value !== 'all' && Boolean(site.settings.disabled) !== (statusFilter.value === 'disabled')) return false
+    return site.name.toLowerCase().includes(query) || site.baseUrl.toLowerCase().includes(query)
+  })
 })
 
 const statusClasses: Record<UpstreamStatus, string> = {
@@ -337,7 +339,8 @@ const statusClasses: Record<UpstreamStatus, string> = {
   error: 'bg-warning/10 text-warning border-warning/20',
 }
 
-const statusLabel = (status: UpstreamStatus): string => t(`admin.upstream.status.${status}`)
+const statusLabel = (site: UpstreamSite): string => site.settings.disabled ? t('admin.upstream.availability.disabled') : t(`admin.upstream.status.${site.status}`)
+const siteStatusClass = (site: UpstreamSite) => site.settings.disabled ? 'bg-surface text-muted-foreground border-border' : statusClasses[site.status]
 
 const deletingSite = computed(() => upstreamSites.value.find((site) => site.id === deletingSiteId.value) ?? null)
 
@@ -384,6 +387,79 @@ const whitelistSite = ref<UpstreamSite | null>(null)
 const rotatingSite = ref('')
 const keyActionMessage = ref('')
 const keyActionError = ref('')
+const changingAvailability = ref('')
+const cleanupSite = ref<UpstreamSite | null>(null)
+const cleanupPreview = ref<{ keys: number; bindings: number; version: string } | null>(null)
+const cleanupBusy = ref(false)
+const cleanupError = ref('')
+
+function cleanupPath(site: UpstreamSite) {
+  return `/upstream-sites/${encodeURIComponent(site.id)}/bound-key-cleanup`
+}
+
+async function toggleAvailability(site: UpstreamSite) {
+  if (changingAvailability.value) return
+  changingAvailability.value = site.id
+  keyActionError.value = ''
+  keyActionMessage.value = ''
+  try {
+    const disabled = !site.settings.disabled
+    await operationJSON(`/upstream-sites/${encodeURIComponent(site.id)}/availability`, {
+      method: 'PATCH',
+      body: JSON.stringify({ disabled }),
+    })
+    setSiteAvailability(site.id, disabled)
+    keyActionMessage.value = t(disabled ? 'admin.upstream.availability.disabledNotice' : 'admin.upstream.availability.enabledNotice', { name: site.name })
+  } catch (error) {
+    keyActionError.value = error instanceof Error ? error.message : t('admin.upstream.errors.unknown')
+  } finally {
+    changingAvailability.value = ''
+  }
+}
+
+async function openKeyCleanup(site: UpstreamSite) {
+  cleanupSite.value = site
+  cleanupPreview.value = null
+  cleanupBusy.value = true
+  cleanupError.value = ''
+  try {
+    cleanupPreview.value = await operationJSON(cleanupPath(site))
+  } catch (error) {
+    cleanupError.value = error instanceof Error ? error.message : t('admin.upstream.errors.unknown')
+  } finally {
+    cleanupBusy.value = false
+  }
+}
+
+async function confirmKeyCleanup() {
+  const site = cleanupSite.value
+  const preview = cleanupPreview.value
+  if (!site || !preview?.keys || cleanupBusy.value) return
+  cleanupBusy.value = true
+  cleanupError.value = ''
+  keyActionError.value = ''
+  keyActionMessage.value = ''
+  try {
+    const job = await operationJSON<OperationJob>(cleanupPath(site), {
+      method: 'POST',
+      body: JSON.stringify({ version: preview.version }),
+    })
+    cleanupSite.value = null
+    keyActionMessage.value = t('admin.upstream.keyCleanup.submitted', { name: site.name })
+    const result = await followJob(job)
+    keyActionMessage.value = t('admin.upstream.keyCleanup.result', { name: site.name, succeeded: result.total - result.failed, total: result.total })
+    if (result.failed) {
+      keyActionError.value = t('admin.upstream.keyCleanup.retry', { count: result.failed }) + ' ' + (result.items.find(item => item.error)?.error || '')
+    }
+    await loadGroupConnections()
+  } catch (error) {
+    const message = error instanceof Error ? error.message : t('admin.upstream.errors.unknown')
+    if (cleanupSite.value) cleanupError.value = message
+    else keyActionError.value = message
+  } finally {
+    cleanupBusy.value = false
+  }
+}
 const connectionIdsForSite = (siteId: string) => realConnections.value
   .filter(connection => connection.upstreamSiteId === siteId && connection.adminAccountId && connection.upstreamKeyId)
   .map(connection => connection.id)
@@ -642,11 +718,16 @@ onBeforeUnmount(() => {
           />
         </div>
         <p class="text-xs text-muted-foreground">
-          {{ t('admin.upstream.summary', { connected: connectedCount, total: upstreamSites.length }) }}
+          {{ t('admin.upstream.summary', { connected: connectedCount, total: enabledSiteCount }) }}
         </p>
       </div>
 
       <div class="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end">
+        <select v-model="statusFilter" :aria-label="t('admin.upstream.availability.filter')" class="h-10 rounded-xl border border-border/50 bg-surface px-3 text-sm text-foreground">
+          <option value="active">{{ t('admin.upstream.availability.active') }}</option>
+          <option value="disabled">{{ t('admin.upstream.availability.disabled') }}</option>
+          <option value="all">{{ t('admin.upstream.availability.all') }}</option>
+        </select>
         <div class="flex items-center bg-surface border border-border/50 rounded-xl p-1 shrink-0">
           <button
             @click="viewMode = 'list'"
@@ -695,11 +776,12 @@ onBeforeUnmount(() => {
       <div
         v-for="site in filteredSites"
         :key="site.id"
+        :class="{ 'grayscale opacity-75': site.settings.disabled }"
         class="group relative bg-card border border-border/60 rounded-2xl p-5 hover:border-primary/50 transition-colors shadow-sm hover:shadow-md"
       >
         <!-- Sync Progress Overlay -->
         <div
-          v-if="siteSyncStates.get(site.id)?.phase && siteSyncStates.get(site.id)?.phase !== 'idle'"
+          v-if="!site.settings.disabled && siteSyncStates.get(site.id)?.phase && siteSyncStates.get(site.id)?.phase !== 'idle'"
           class="absolute inset-0 z-10 flex flex-col items-center justify-center rounded-2xl backdrop-blur-sm transition-all"
           :class="{
             'bg-background/60': siteSyncStates.get(site.id)?.phase === 'syncing',
@@ -729,7 +811,7 @@ onBeforeUnmount(() => {
                 {{ site.logo }}
               </div>
               <div class="flex flex-col min-w-0">
-                <a :href="site.baseUrl" target="_blank" rel="noopener noreferrer" class="font-semibold text-lg text-foreground hover:text-primary transition-colors cursor-pointer truncate" :title="site.name">
+                <a :href="site.settings.disabled ? undefined : site.baseUrl" target="_blank" rel="noopener noreferrer" class="font-semibold text-lg text-foreground hover:text-primary transition-colors cursor-pointer truncate" :title="site.name">
                   {{ site.name }}
                 </a><button type="button" class="ml-2 text-xs text-primary" @click.stop="healthSite=site">模型状态</button>
                 <span class="px-2 py-0.5 mt-1 rounded-md bg-primary/10 text-primary border border-primary/20 text-[10px] font-bold uppercase tracking-wider w-fit">
@@ -739,15 +821,15 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="flex shrink-0 flex-col items-end gap-1.5">
-              <div class="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium border" :class="statusClasses[site.status]">
-                <Loader2 v-if="site.status === 'connecting' || site.status === 'syncing'" class="w-3 h-3 animate-spin" />
-                <CheckCircle2 v-else-if="site.status === 'connected'" class="w-3 h-3" />
+              <div class="flex items-center gap-1.5 px-2 py-1 rounded-md text-[11px] font-medium border" :class="siteStatusClass(site)">
+                <Loader2 v-if="!site.settings.disabled && (site.status === 'connecting' || site.status === 'syncing')" class="w-3 h-3 animate-spin" />
+                <CheckCircle2 v-else-if="!site.settings.disabled && site.status === 'connected'" class="w-3 h-3" />
                 <XCircle v-else class="w-3 h-3" />
-                {{ statusLabel(site.status) }}
+                {{ statusLabel(site) }}
               </div>
               <button type="button" class="inline-flex items-center gap-1.5 rounded-md border border-border/60 px-2 py-1 text-xs tabular-nums hover:border-primary/50 disabled:opacity-60"
                 :class="latencyState(site)?.error ? 'text-destructive' : 'text-muted-foreground'" :title="latencyTitle(site)"
-                :disabled="latencyState(site)?.pending" @click="measureLatency(site)">
+                :disabled="site.settings.disabled || latencyState(site)?.pending" @click="measureLatency(site)">
                 <Loader2 v-if="latencyState(site)?.pending" class="h-3 w-3 animate-spin" />
                 <Activity v-else class="h-3 w-3" />
                 <span aria-live="polite">{{ latencyLabel(site) }}</span>
@@ -792,7 +874,7 @@ onBeforeUnmount(() => {
           </div>
 
           <Button
-            v-if="site.metrics.groups.length > 0"
+            v-if="!site.settings.disabled && site.metrics.groups.length > 0"
             variant="secondary"
             class="w-full h-9 text-xs font-medium bg-surface hover:bg-surface-elevated border-border/50 border"
             @click="openGroupsModal(site)"
@@ -807,14 +889,14 @@ onBeforeUnmount(() => {
               <span class="block truncate font-medium text-foreground/80">{{ lastUpdatedDisplay(site) }}</span>
             </div>
             <div class="flex shrink-0 items-center justify-end gap-2">
-              <Tooltip text="设置白名单"><button type="button" aria-label="设置白名单" class="grid h-8 w-8 place-items-center rounded-lg border border-border/60 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300" @click="whitelistSite = site"><Shield class="h-4 w-4" /></button></Tooltip>
-              <Button v-if="site.metrics.groups.length" size="sm" variant="ghost" class="!h-8 !px-2 text-xs whitespace-nowrap" @click="testingSite = site">实际测试</Button>
-              <Tooltip text="一键轮换 Key"><button type="button" aria-label="一键轮换 Key" class="grid h-8 w-8 place-items-center rounded-lg border border-border/60 text-orange-700 hover:bg-orange-500/10 disabled:opacity-50 dark:text-orange-300" :disabled="!!rotatingSite || !connectionIdsForSite(site.id).length" @click="rotateSite(site)"><Loader2 v-if="rotatingSite === site.id" class="h-4 w-4 animate-spin" /><KeyRound v-else class="h-4 w-4" /></button></Tooltip>
+              <Tooltip v-if="!site.settings.disabled" text="设置白名单"><button type="button" aria-label="设置白名单" class="grid h-8 w-8 place-items-center rounded-lg border border-border/60 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300" @click="whitelistSite = site"><Shield class="h-4 w-4" /></button></Tooltip>
+              <Button v-if="!site.settings.disabled && site.metrics.groups.length" size="sm" variant="ghost" class="!h-8 !px-2 text-xs whitespace-nowrap" @click="testingSite = site">实际测试</Button>
+              <Tooltip v-if="!site.settings.disabled" text="一键轮换 Key"><button type="button" aria-label="一键轮换 Key" class="grid h-8 w-8 place-items-center rounded-lg border border-border/60 text-orange-700 hover:bg-orange-500/10 disabled:opacity-50 dark:text-orange-300" :disabled="!!rotatingSite || !connectionIdsForSite(site.id).length" @click="rotateSite(site)"><Loader2 v-if="rotatingSite === site.id" class="h-4 w-4 animate-spin" /><KeyRound v-else class="h-4 w-4" /></button></Tooltip>
               <Tooltip :text="syncingSiteIds.has(site.id) ? t('admin.upstream.action.syncing') : t('admin.upstream.action.sync')">
                 <button
                   type="button"
                   class="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border/60 text-muted-foreground transition-colors hover:border-primary/60 hover:bg-primary/10 hover:text-primary"
-                  :disabled="syncingSiteIds.has(site.id)"
+                  :disabled="site.settings.disabled || syncingSiteIds.has(site.id)"
                   @click="refreshSingleSite(site.id)"
                 >
                   <Loader2 v-if="syncingSiteIds.has(site.id)" class="h-4 w-4 animate-spin" />
@@ -825,7 +907,7 @@ onBeforeUnmount(() => {
                 <button
                   type="button"
                   :class="['inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors disabled:cursor-not-allowed disabled:opacity-40', site.status === 'error' && site.canRelogin ? 'border-warning/50 bg-warning/10 text-warning hover:bg-warning/20' : 'border-border/60 text-muted-foreground hover:border-primary/60 hover:bg-primary/10 hover:text-primary']"
-                  :disabled="!site.canRelogin || syncingSiteIds.has(site.id) || reloggingSiteIds.has(site.id)"
+                  :disabled="site.settings.disabled || !site.canRelogin || syncingSiteIds.has(site.id) || reloggingSiteIds.has(site.id)"
                   @click="reloginSingleSite(site.id)"
                 >
                   <Loader2 v-if="reloggingSiteIds.has(site.id)" class="h-4 w-4 animate-spin" />
@@ -848,6 +930,20 @@ onBeforeUnmount(() => {
                   aria-label="编辑上游" @click="handleEditSite(site)"
                 >
                   <Edit2 class="h-4 w-4" />
+                </button>
+              </Tooltip>
+              <Tooltip :text="t(site.settings.disabled ? 'admin.upstream.availability.enable' : 'admin.upstream.availability.disable')">
+                <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-primary/10 hover:text-primary disabled:opacity-50"
+                  :aria-label="t(site.settings.disabled ? 'admin.upstream.availability.enable' : 'admin.upstream.availability.disable')"
+                  :disabled="Boolean(changingAvailability)" @click="toggleAvailability(site)">
+                  <Loader2 v-if="changingAvailability === site.id" class="h-4 w-4 animate-spin" />
+                  <Power v-else class="h-4 w-4" />
+                </button>
+              </Tooltip>
+              <Tooltip v-if="!site.settings.disabled" :text="t('admin.upstream.keyCleanup.action')">
+                <button type="button" class="rounded-md p-1.5 text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                  :aria-label="t('admin.upstream.keyCleanup.action')" :disabled="cleanupBusy" @click="openKeyCleanup(site)">
+                  <ListX class="h-4 w-4" />
                 </button>
               </Tooltip>
               <Tooltip :text="t('admin.upstream.delete.action')">
@@ -887,13 +983,13 @@ onBeforeUnmount(() => {
             </tr>
           </thead>
           <tbody class="divide-y divide-border/40">
-            <tr v-for="site in filteredSites" :key="site.id" class="hover:bg-surface/30 transition-colors">
+            <tr v-for="site in filteredSites" :key="site.id" :class="{ 'grayscale opacity-75': site.settings.disabled }" class="hover:bg-surface/30 transition-colors">
               <td class="px-6 py-4">
                 <div class="flex items-center gap-3">
                   <div :class="['w-8 h-8 rounded-lg flex items-center justify-center font-bold text-sm shrink-0', site.logoBg]">
                     {{ site.logo }}
                   </div>
-                  <a :href="site.baseUrl" target="_blank" rel="noopener noreferrer" class="font-medium text-foreground hover:text-primary transition-colors truncate max-w-[150px] inline-block">
+                  <a :href="site.settings.disabled ? undefined : site.baseUrl" target="_blank" rel="noopener noreferrer" class="font-medium text-foreground hover:text-primary transition-colors truncate max-w-[150px] inline-block">
                     {{ site.name }}
                   </a>
                 </div>
@@ -905,7 +1001,7 @@ onBeforeUnmount(() => {
               </td>
               <td class="px-6 py-4">
                 <div
-                  v-if="siteSyncStates.get(site.id)?.phase && siteSyncStates.get(site.id)?.phase !== 'idle'"
+                  v-if="!site.settings.disabled && siteSyncStates.get(site.id)?.phase && siteSyncStates.get(site.id)?.phase !== 'idle'"
                   class="inline-flex items-center gap-1.5 text-xs font-medium"
                   :class="{
                     'text-primary': siteSyncStates.get(site.id)?.phase === 'syncing',
@@ -923,15 +1019,15 @@ onBeforeUnmount(() => {
                 <div
                   v-else
                   class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border"
-                  :class="statusClasses[site.status]"
+                  :class="siteStatusClass(site)"
                 >
-                  <Loader2 v-if="site.status === 'connecting' || site.status === 'syncing'" class="w-3.5 h-3.5 animate-spin" />
-                  <CheckCircle2 v-else-if="site.status === 'connected'" class="w-3.5 h-3.5" />
+                  <Loader2 v-if="!site.settings.disabled && (site.status === 'connecting' || site.status === 'syncing')" class="w-3.5 h-3.5 animate-spin" />
+                  <CheckCircle2 v-else-if="!site.settings.disabled && site.status === 'connected'" class="w-3.5 h-3.5" />
                   <XCircle v-else class="w-3.5 h-3.5" />
-                  {{ statusLabel(site.status) }}
+                  {{ statusLabel(site) }}
                 </div>
                 <p
-                  v-if="siteSyncStates.get(site.id)?.phase === 'error' || site.errorKey"
+                  v-if="!site.settings.disabled && (siteSyncStates.get(site.id)?.phase === 'error' || site.errorKey)"
                   class="mt-1 max-w-[180px] break-words text-xs leading-4 text-warning"
                 >
                   {{ t(siteSyncStates.get(site.id)?.errorKey || site.errorKey || 'admin.upstream.syncStream.error') }}
@@ -940,7 +1036,7 @@ onBeforeUnmount(() => {
               <td class="px-4 py-4">
                 <button type="button" class="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border/60 px-2 py-1 text-xs tabular-nums hover:border-primary/50 disabled:opacity-60"
                   :class="latencyState(site)?.error ? 'text-destructive' : 'text-muted-foreground'" :title="latencyTitle(site)"
-                  :disabled="latencyState(site)?.pending" @click="measureLatency(site)">
+                  :disabled="site.settings.disabled || latencyState(site)?.pending" @click="measureLatency(site)">
                   <Loader2 v-if="latencyState(site)?.pending" class="h-3 w-3 animate-spin" />
                   <Activity v-else class="h-3 w-3" />
                   <span aria-live="polite">{{ latencyLabel(site) }}</span>
@@ -982,7 +1078,7 @@ onBeforeUnmount(() => {
               <td class="px-6 py-4 text-right">
                 <div class="flex items-center justify-end gap-2">
                   <Button
-                    v-if="site.metrics.groups.length > 0"
+                    v-if="!site.settings.disabled && site.metrics.groups.length > 0"
                     variant="ghost"
                     class="h-8 px-2 text-xs text-primary hover:text-primary hover:bg-primary/10"
                     @click="openGroupsModal(site)"
@@ -992,7 +1088,7 @@ onBeforeUnmount(() => {
                   <Tooltip :text="syncingSiteIds.has(site.id) ? t('admin.upstream.action.syncing') : t('admin.upstream.action.sync')">
                     <button
                       class="p-1.5 rounded-md text-muted-foreground hover:bg-primary/10 hover:text-primary transition-colors"
-                      :disabled="syncingSiteIds.has(site.id)"
+                      :disabled="site.settings.disabled || syncingSiteIds.has(site.id)"
                       @click="refreshSingleSite(site.id)"
                     >
                       <Loader2 v-if="syncingSiteIds.has(site.id)" class="w-4 h-4 animate-spin" />
@@ -1002,7 +1098,7 @@ onBeforeUnmount(() => {
                   <Tooltip :text="site.canRelogin ? (reloggingSiteIds.has(site.id) ? t('admin.upstream.action.relogging') : t('admin.upstream.action.relogin')) : t('admin.upstream.action.reloginUnavailable')">
                     <button
                       :class="['p-1.5 rounded-md transition-colors disabled:cursor-not-allowed disabled:opacity-40', site.status === 'error' && site.canRelogin ? 'bg-warning/10 text-warning hover:bg-warning/20' : 'text-muted-foreground hover:bg-primary/10 hover:text-primary']"
-                      :disabled="!site.canRelogin || syncingSiteIds.has(site.id) || reloggingSiteIds.has(site.id)"
+                      :disabled="site.settings.disabled || !site.canRelogin || syncingSiteIds.has(site.id) || reloggingSiteIds.has(site.id)"
                       @click="reloginSingleSite(site.id)"
                     >
                       <Loader2 v-if="reloggingSiteIds.has(site.id)" class="w-4 h-4 animate-spin" />
@@ -1017,15 +1113,29 @@ onBeforeUnmount(() => {
                       <Settings2 class="w-4 h-4" />
                     </button>
                   </Tooltip>
-                  <Tooltip text="设置白名单"><button type="button" aria-label="设置白名单" class="rounded-md p-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300" @click="whitelistSite = site"><Shield class="h-4 w-4" /></button></Tooltip>
-                  <Button v-if="site.metrics.groups.length" size="sm" variant="ghost" class="!h-8 !px-2 text-xs whitespace-nowrap" @click="testingSite = site">实际测试</Button>
-                  <Tooltip text="一键轮换 Key"><button type="button" aria-label="一键轮换 Key" class="rounded-md p-1.5 text-orange-700 hover:bg-orange-500/10 disabled:opacity-50 dark:text-orange-300" :disabled="!!rotatingSite || !connectionIdsForSite(site.id).length" @click="rotateSite(site)"><Loader2 v-if="rotatingSite === site.id" class="h-4 w-4 animate-spin" /><KeyRound v-else class="h-4 w-4" /></button></Tooltip>
+                  <Tooltip v-if="!site.settings.disabled" text="设置白名单"><button type="button" aria-label="设置白名单" class="rounded-md p-1.5 text-cyan-700 hover:bg-cyan-500/10 dark:text-cyan-300" @click="whitelistSite = site"><Shield class="h-4 w-4" /></button></Tooltip>
+                  <Button v-if="!site.settings.disabled && site.metrics.groups.length" size="sm" variant="ghost" class="!h-8 !px-2 text-xs whitespace-nowrap" @click="testingSite = site">实际测试</Button>
+                  <Tooltip v-if="!site.settings.disabled" text="一键轮换 Key"><button type="button" aria-label="一键轮换 Key" class="rounded-md p-1.5 text-orange-700 hover:bg-orange-500/10 disabled:opacity-50 dark:text-orange-300" :disabled="!!rotatingSite || !connectionIdsForSite(site.id).length" @click="rotateSite(site)"><Loader2 v-if="rotatingSite === site.id" class="h-4 w-4 animate-spin" /><KeyRound v-else class="h-4 w-4" /></button></Tooltip>
                   <Tooltip :text="t('admin.upstream.action.edit')">
                     <button
                       class="p-1.5 rounded-md text-muted-foreground hover:bg-primary/10 hover:text-primary transition-colors"
                       aria-label="编辑上游" @click="handleEditSite(site)"
                     >
                       <Edit2 class="w-4 h-4" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip :text="t(site.settings.disabled ? 'admin.upstream.availability.enable' : 'admin.upstream.availability.disable')">
+                    <button type="button" class="rounded-md p-1.5 text-muted-foreground hover:bg-primary/10 hover:text-primary disabled:opacity-50"
+                      :aria-label="t(site.settings.disabled ? 'admin.upstream.availability.enable' : 'admin.upstream.availability.disable')"
+                      :disabled="Boolean(changingAvailability)" @click="toggleAvailability(site)">
+                      <Loader2 v-if="changingAvailability === site.id" class="h-4 w-4 animate-spin" />
+                      <Power v-else class="h-4 w-4" />
+                    </button>
+                  </Tooltip>
+                  <Tooltip v-if="!site.settings.disabled" :text="t('admin.upstream.keyCleanup.action')">
+                    <button type="button" class="rounded-md p-1.5 text-destructive hover:bg-destructive/10 disabled:opacity-50"
+                      :aria-label="t('admin.upstream.keyCleanup.action')" :disabled="cleanupBusy" @click="openKeyCleanup(site)">
+                      <ListX class="h-4 w-4" />
                     </button>
                   </Tooltip>
                   <Tooltip :text="t('admin.upstream.delete.action')">
@@ -1056,6 +1166,23 @@ onBeforeUnmount(() => {
       </div>
       <p class="text-foreground font-medium">{{ t('admin.upstream.empty.title') }}</p>
       
+    </div>
+
+    <div v-if="cleanupSite" class="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div class="absolute inset-0 bg-background/80 backdrop-blur-sm" @click="!cleanupBusy && (cleanupSite = null)" />
+      <section role="alertdialog" aria-modal="true" aria-labelledby="cleanup-title" class="relative w-full max-w-md rounded-2xl border border-border bg-card p-6 shadow-2xl">
+        <h2 id="cleanup-title" class="text-lg font-semibold">{{ t('admin.upstream.keyCleanup.action') }}</h2>
+        <p v-if="cleanupPreview?.keys" class="mt-3 text-sm text-muted-foreground">
+          {{ t('admin.upstream.keyCleanup.confirm', { name: cleanupSite.name, keys: cleanupPreview.keys, bindings: cleanupPreview.bindings }) }}
+        </p>
+        <p v-else-if="cleanupPreview" class="mt-3 text-sm text-muted-foreground">{{ t('admin.upstream.keyCleanup.empty') }}</p>
+        <p v-else-if="cleanupBusy" role="status" class="mt-3 text-sm text-muted-foreground">{{ t('admin.upstream.keyCleanup.loading') }}</p>
+        <p v-if="cleanupError" role="alert" class="mt-3 text-sm text-destructive">{{ cleanupError }}</p>
+        <div class="mt-6 flex justify-end gap-2">
+          <Button variant="secondary" :disabled="cleanupBusy" @click="cleanupSite = null">{{ t('admin.upstream.modal.cancel') }}</Button>
+          <Button variant="destructive" :disabled="cleanupBusy || !cleanupPreview?.keys || !!cleanupError" @click="confirmKeyCleanup">{{ t('admin.upstream.keyCleanup.delete') }}</Button>
+        </div>
+      </section>
     </div>
 
     <!-- Delete Confirm Modal -->

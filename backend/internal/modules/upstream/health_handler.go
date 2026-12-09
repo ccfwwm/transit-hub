@@ -63,7 +63,7 @@ func (s *HealthService) scope(r *http.Request) (string, string, error) {
 	return uid, aid, e
 }
 func (s *HealthService) ownedSite(ctx context.Context, uid, aid, id string) (*Site, error) {
-	site, e := s.sites.cache.Get(ctx, id)
+	site, e := s.sites.GetSite(ctx, id)
 	if e != nil {
 		return nil, e
 	}
@@ -217,8 +217,13 @@ func (s *HealthService) Register(mux *http.ServeMux, j *jobs.Service, policies *
 			httpjson.WriteError(w, 401, "未登录")
 			return
 		}
-		if _, e = s.ownedSite(r.Context(), uid, aid, r.PathValue("id")); e != nil {
+		site, e := s.ownedSite(r.Context(), uid, aid, r.PathValue("id"))
+		if e != nil {
 			httpjson.WriteError(w, 404, e.Error())
+			return
+		}
+		if site.IsDisabled() {
+			writeUpstreamError(w, ErrSiteDisabled)
 			return
 		}
 		v, e := j.Submit(r.Context(), uid, aid, "health_refresh", []jobs.Item{{ID: r.PathValue("id")}})
@@ -367,7 +372,7 @@ func (s *HealthService) runPreviewProbe(ctx context.Context, uid, aid, id string
 	if e = s.open(encrypted, &task); e != nil {
 		return jobs.Outcome{}, e
 	}
-	data, _, e := s.preview(ctx, uid, aid, previewID)
+	data, view, e := s.preview(ctx, uid, aid, previewID)
 	if e != nil {
 		return jobs.Outcome{}, e
 	}
@@ -375,6 +380,16 @@ func (s *HealthService) runPreviewProbe(ctx context.Context, uid, aid, id string
 		return jobs.Outcome{}, fmt.Errorf("上游未连接")
 	}
 	session := data.Login.Session
+	if view.CommittedSiteID != "" {
+		site, err := s.ownedSite(ctx, uid, aid, view.CommittedSiteID)
+		if err != nil || site.Session == nil {
+			return jobs.Outcome{}, fmt.Errorf("上游未连接")
+		}
+		if site.IsDisabled() {
+			return jobs.Outcome{}, ErrSiteDisabled
+		}
+		session = *site.Session
+	}
 	save := func() error {
 		encrypted, e := s.seal(task)
 		if e != nil {
@@ -416,7 +431,7 @@ func (s *HealthService) runPreviewProbe(ctx context.Context, uid, aid, id string
 		}
 	}
 	if task.Phase == "submitting" || task.Phase == "unknown" {
-		result, err := s.platform.ProbeAPIKey(ctx, APIKeyProbeOptions{BaseURL: session.BaseURL, APIKey: task.Key, Platform: "openai", ModelID: task.Selection.Model, Mode: task.Selection.Mode, Adapter: task.Selection.Adapter, PresetModel: task.Selection.PresetModel, Seconds: task.Selection.Seconds, IdempotencyKey: id, Recover: true, InsecureSkipTLS: session.InsecureSkipTLS})
+		result, err := s.platform.ProbeAPIKey(ctx, APIKeyProbeOptions{availability: session.availability, BaseURL: session.BaseURL, APIKey: task.Key, Platform: "openai", ModelID: task.Selection.Model, Mode: task.Selection.Mode, Adapter: task.Selection.Adapter, PresetModel: task.Selection.PresetModel, Seconds: task.Selection.Seconds, IdempotencyKey: id, Recover: true, InsecureSkipTLS: session.InsecureSkipTLS})
 		if err != nil || result.TaskID == "" {
 			return jobs.Outcome{}, fmt.Errorf("受理结果待确认，已阻止重复提交；可核对上游后再次查询")
 		}
@@ -439,7 +454,7 @@ func (s *HealthService) runPreviewProbe(ctx context.Context, uid, aid, id string
 	}
 	if task.Phase == "polling" && task.TaskID != "" {
 		sel := task.Selection
-		o := APIKeyProbeOptions{BaseURL: session.BaseURL, APIKey: task.Key, Platform: "openai", ModelID: sel.Model, Mode: sel.Mode, Adapter: sel.Adapter, PresetModel: sel.PresetModel, Size: sel.Size, Seconds: sel.Seconds, Prompt: sel.Prompt, TaskID: task.TaskID, IdempotencyKey: id, InsecureSkipTLS: session.InsecureSkipTLS}
+		o := APIKeyProbeOptions{availability: session.availability, BaseURL: session.BaseURL, APIKey: task.Key, Platform: "openai", ModelID: sel.Model, Mode: sel.Mode, Adapter: sel.Adapter, PresetModel: sel.PresetModel, Size: sel.Size, Seconds: sel.Seconds, Prompt: sel.Prompt, TaskID: task.TaskID, IdempotencyKey: id, InsecureSkipTLS: session.InsecureSkipTLS}
 		if o.Mode == "" {
 			o.Mode = "text"
 		}

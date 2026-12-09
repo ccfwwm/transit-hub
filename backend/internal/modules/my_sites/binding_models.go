@@ -85,8 +85,11 @@ func (s *Service) BindingModels(ctx context.Context, uid, siteID, groupID, keyID
 			}
 		}
 	}
+	if site.IsDisabled() {
+		return out, upstream.ErrSiteDisabled
+	}
 	if key != "" && !strings.Contains(key, "*") {
-		ids, e := s.platformService.FetchAPIKeyModelIDs(ctx, upstream.APIKeyProbeOptions{BaseURL: upstream.EffectiveAPIURL(*site, groupID, apiURL), APIKey: key, InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS})
+		ids, e := s.platformService.FetchAPIKeyModelIDs(ctx, site.GuardProbe(upstream.APIKeyProbeOptions{BaseURL: upstream.EffectiveAPIURL(*site, groupID, apiURL), APIKey: key, InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS}))
 		if e == nil && len(ids) > 0 {
 			out.Items, out.Source = ids, "key"
 			return out, nil

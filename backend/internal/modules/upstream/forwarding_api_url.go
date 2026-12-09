@@ -28,7 +28,7 @@ func (s *PlatformService) UpdateForwardingAPIURL(ctx context.Context, session Se
 	if accountURL == apiURL {
 		return nil
 	}
-	opts := requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS}
+	opts := requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS}
 	if a == nil {
 		a, e = s.exportForwardingAccount(ctx, session, id)
 		if e != nil {

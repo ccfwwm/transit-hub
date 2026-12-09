@@ -50,11 +50,27 @@ export const useUpstreamSites = () => {
   const isRefreshing = ref(false)
   const addErrorKey = ref<string | null>(null)
 
-  const connectedCount = computed(() => sites.value.filter((site) => site.status === 'connected' || site.status === 'syncing').length)
+  const connectedCount = computed(() => sites.value.filter((site) => !site.settings.disabled && (site.status === 'connected' || site.status === 'syncing')).length)
 
+  let availabilityRevision = 0
   const loadSites = async () => {
+    const revision = availabilityRevision
     const remoteSites = await listUpstreamSites()
+    if (revision !== availabilityRevision) return
     sites.value = remoteSites.map((site, index) => normalizeSite(site, logoClasses[index % logoClasses.length]))
+  }
+
+  const setSiteAvailability = (id: string, disabled: boolean) => {
+    const site = sites.value.find(item => item.id === id)
+    if (site) site.settings = { ...site.settings, disabled }
+    siteSyncStates.value.delete(id)
+    availabilityRevision++
+  }
+
+  const mergeSite = (incoming: UpstreamSiteResponse, current: UpstreamSite) => {
+    const next = normalizeSite(incoming, current.logoBg)
+    next.settings = { ...next.settings, disabled: current.settings.disabled }
+    return next
   }
 
   const addSite = async (form: UpstreamSiteForm): Promise<boolean> => {
@@ -79,7 +95,7 @@ export const useUpstreamSites = () => {
       const nextSite = await updateUpstreamSite(id, form)
       const index = sites.value.findIndex((site) => site.id === id)
       if (index >= 0) {
-        sites.value[index] = normalizeSite(nextSite, sites.value[index].logoBg)
+        sites.value[index] = mergeSite(nextSite, sites.value[index])
       }
       if (nextSite.status === 'error') {
         addErrorKey.value = nextSite.errorKey || 'admin.upstream.errors.auth'
@@ -98,7 +114,7 @@ export const useUpstreamSites = () => {
     const site = sites.value.find((item) => item.id === id)
     if (!site) return
     const nextSite = await syncUpstreamSite(id)
-    Object.assign(site, normalizeSite(nextSite, site.logoBg))
+    Object.assign(site, mergeSite(nextSite, site))
   }
 
   const refreshSites = async () => {
@@ -108,7 +124,7 @@ export const useUpstreamSites = () => {
       const remoteSites = await syncAllUpstreamSites()
       sites.value = remoteSites.map((site, index) => {
         const current = sites.value.find((item) => item.id === site.id)
-        return normalizeSite(site, current?.logoBg ?? logoClasses[index % logoClasses.length])
+        return current ? mergeSite(site, current) : normalizeSite(site, logoClasses[index % logoClasses.length])
       })
     } finally {
       isRefreshing.value = false
@@ -139,7 +155,7 @@ export const useUpstreamSites = () => {
       const site = sites.value.find((item) => item.id === id)
       if (!site) return
       const nextSite = await reloginUpstreamSite(id)
-      Object.assign(site, normalizeSite(nextSite, site.logoBg))
+      Object.assign(site, mergeSite(nextSite, site))
     } finally {
       const next = new Set(reloggingSiteIds.value)
       next.delete(id)
@@ -155,6 +171,7 @@ export const useUpstreamSites = () => {
     try {
       await streamSyncAllUpstreamSites((event) => {
         const id = event.siteId
+        if (sites.value.find(site => site.id === id)?.settings.disabled) return
         switch (event.event) {
           case 'syncing':
             siteSyncStates.value.set(id, { phase: 'syncing' })
@@ -163,7 +180,7 @@ export const useUpstreamSites = () => {
             if (event.site) {
               const index = sites.value.findIndex((s) => s.id === id)
               if (index >= 0) {
-                sites.value[index] = normalizeSite(event.site, sites.value[index].logoBg)
+                sites.value[index] = mergeSite(event.site, sites.value[index])
               }
             }
             siteSyncStates.value.set(id, { phase: 'done' })
@@ -177,7 +194,7 @@ export const useUpstreamSites = () => {
             if (event.site) {
               const index = sites.value.findIndex((s) => s.id === id)
               if (index >= 0) {
-                sites.value[index] = normalizeSite(event.site, sites.value[index].logoBg)
+                sites.value[index] = mergeSite(event.site, sites.value[index])
               }
             }
             siteSyncStates.value.set(id, { phase: 'error', errorKey: event.errorKey })
@@ -228,5 +245,6 @@ export const useUpstreamSites = () => {
     streamRefreshSites,
     deleteSite,
     loadSites,
+    setSiteAvailability,
   }
 }

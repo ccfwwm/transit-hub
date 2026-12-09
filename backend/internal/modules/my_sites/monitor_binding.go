@@ -200,7 +200,7 @@ func (s *Service) syncMonitorBindings(ctx context.Context, uid, aid string, req 
 		}
 		matches := []match{}
 		for _, site := range sites {
-			if site == nil || site.UserID != uid || site.AdminAccountID != aid || site.Session == nil {
+			if site == nil || site.IsDisabled() || site.UserID != uid || site.AdminAccountID != aid || site.Session == nil {
 				continue
 			}
 			if req.SiteID != "" && req.SiteID != site.ID {

@@ -69,7 +69,7 @@ func (s *PlatformService) CreateManagedKey(ctx context.Context, session Session,
 		body[name] = value
 	}
 	path := "/api/v1/keys"
-	opts := requestOptions{Method: http.MethodPost, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Body: body}
+	opts := requestOptions{Method: http.MethodPost, AccessToken: session.AccessToken, TokenType: session.TokenType, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS, Body: body}
 	if session.Platform == PlatformNewAPI {
 		path = "/api/token/"
 		opts = newAPIRequestOptionsWith(session, http.MethodPost, body)

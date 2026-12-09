@@ -74,6 +74,7 @@ export interface Sub2ApiSession {
 export type UpstreamSession = NewApiSession | Sub2ApiSession
 
 export interface SiteSettings {
+  disabled?: boolean
   keyWhitelistDisabled?:boolean
   defaultApiUrl?: string
   apiUrlManaged?: boolean

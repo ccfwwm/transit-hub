@@ -78,7 +78,7 @@ func (m *KeyManagement) keyUsageSummary(w http.ResponseWriter, r *http.Request) 
 			group.Go(func() error {
 				state := "unavailable"
 				var byID map[string]keyUsageSummary
-				if site.Session != nil {
+				if site.Session != nil && !site.IsDisabled() {
 					key := fmt.Sprintf("%s/usage-summary/account/%d", inventoryCacheKey(site), today.Unix())
 					value, err := m.cachedUsageSummary(ctx, key, func(run context.Context) any {
 						return m.newAPIUsageSummary(run, site, today)
@@ -101,7 +101,7 @@ func (m *KeyManagement) keyUsageSummary(w http.ResponseWriter, r *http.Request) 
 		for _, ref := range refs {
 			group.Go(func() error {
 				row := keyUsageSummary{State: "unavailable", Unit: "USD"}
-				if site.Session != nil {
+				if site.Session != nil && !site.IsDisabled() {
 					key := fmt.Sprintf("%s/usage-summary/%s/%d", inventoryCacheKey(site), ref.KeyID, today.Unix())
 					value, err := m.cachedUsageSummary(ctx, key, func(run context.Context) any {
 						return m.sub2UsageSummary(run, site, ref.KeyID, today)

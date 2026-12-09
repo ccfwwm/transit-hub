@@ -99,6 +99,16 @@ func (s *Service) runRuleSingle(ctx context.Context, rule Rule, reason string) (
 		rule = *latest
 		rule.MonitorGroupID = groupID
 	}
+	site, err := s.upstreams.GetSite(ctx, conn.UpstreamSiteID)
+	if err != nil {
+		return Result{}, err
+	}
+	if site == nil {
+		return Result{}, requestError("admin.channelMonitor.errors.notFound")
+	}
+	if site.IsDisabled() {
+		return s.skipDisabledUpstream(ctx, rule, reason)
+	}
 	state, err := s.workspaceState(ctx, rule.UserID, rule.AdminAccountID)
 	if err != nil {
 		return Result{}, err
@@ -121,13 +131,6 @@ func (s *Service) runRuleSingle(ctx context.Context, rule Rule, reason string) (
 		}
 		groups = []string{rule.MonitorGroupID}
 	}
-	site, err := s.upstreams.GetSite(ctx, conn.UpstreamSiteID)
-	if err != nil {
-		return Result{}, err
-	}
-	if site == nil {
-		return Result{}, requestError("admin.channelMonitor.errors.notFound")
-	}
 	balanceErr := error(nil)
 	if rule.Enabled && !rule.ManualPaused {
 		var fresh *upstream.Site
@@ -135,6 +138,9 @@ func (s *Service) runRuleSingle(ctx context.Context, rule Rule, reason string) (
 		if fresh != nil {
 			site = fresh
 		}
+	}
+	if site.IsDisabled() {
+		return s.skipDisabledUpstream(ctx, rule, reason)
 	}
 	results := []Result{}
 	next := time.Now().Add(time.Duration(rule.CheckIntervalMinutes) * time.Minute)

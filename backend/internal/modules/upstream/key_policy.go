@@ -189,7 +189,7 @@ func (p *KeyPolicies) applyForGroup(ctx context.Context, uid, aid string, site S
 }
 func (s *PlatformService) readKeyPolicy(ctx context.Context, session Session, id string) (map[string]any, []string, error) {
 	path := "/api/v1/keys/" + url.PathEscape(id)
-	opts := requestOptions{AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Context: ctx}
+	opts := requestOptions{AccessToken: session.AccessToken, TokenType: session.TokenType, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS, Context: ctx}
 	if session.Platform == PlatformNewAPI {
 		path = "/api/token/" + url.PathEscape(id)
 		opts = newAPIRequestOptions(session)
@@ -220,7 +220,7 @@ func (s *PlatformService) readKeyPolicy(ctx context.Context, session Session, id
 }
 func (s *PlatformService) writeKeyPolicy(ctx context.Context, session Session, id string, record map[string]any, ips []string) error {
 	path := "/api/v1/keys/" + url.PathEscape(id)
-	opts := requestOptions{AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Context: ctx, Method: http.MethodPut, Body: map[string]any{"ip_whitelist": ips}}
+	opts := requestOptions{AccessToken: session.AccessToken, TokenType: session.TokenType, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS, Context: ctx, Method: http.MethodPut, Body: map[string]any{"ip_whitelist": ips}}
 	if session.Platform == PlatformNewAPI {
 		path = "/api/token/"
 		body := map[string]any{}

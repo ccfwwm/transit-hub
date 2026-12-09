@@ -154,6 +154,16 @@ func (s *Service) runRule(ctx context.Context, rule Rule, reason string) (Result
 	if conn == nil {
 		return Result{}, fmt.Errorf("绑定不存在")
 	}
+	site, e := s.upstreams.GetSite(ctx, conn.UpstreamSiteID)
+	if e != nil {
+		return Result{}, e
+	}
+	if site == nil {
+		return Result{}, fmt.Errorf("上游不存在")
+	}
+	if site.IsDisabled() {
+		return s.skipDisabledUpstream(ctx, rule, reason)
+	}
 	state, e := s.workspaceState(ctx, rule.UserID, rule.AdminAccountID)
 	if e != nil {
 		return Result{}, e
@@ -162,18 +172,14 @@ func (s *Service) runRule(ctx context.Context, rule Rule, reason string) (Result
 	if e != nil {
 		return Result{}, e
 	}
-	site, e := s.upstreams.GetSite(ctx, conn.UpstreamSiteID)
-	if e != nil {
-		return Result{}, e
-	}
-	if site == nil {
-		return Result{}, fmt.Errorf("上游不存在")
-	}
 	if rule.Enabled && !rule.ManualPaused {
 		fresh, _ := s.refreshSiteBalanceIfStale(ctx, site, config.BalanceRefreshIntervalMinutes)
 		if fresh != nil {
 			site = fresh
 		}
+	}
+	if site.IsDisabled() {
+		return s.skipDisabledUpstream(ctx, rule, reason)
 	}
 	stored, e := repo.modelStates(ctx, rule.ID)
 	if e != nil {

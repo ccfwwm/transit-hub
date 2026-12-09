@@ -20,7 +20,7 @@ func (s *PlatformService) SecurityKeys(ctx context.Context, session Session) ([]
 	seen := map[string]bool{}
 	for page := 1; page <= 1000; page++ {
 		path := "/api/v1/keys?page=" + strconv.Itoa(page) + "&page_size=100"
-		opts := requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS}
+		opts := requestOptions{Context: ctx, Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS}
 		if session.Platform == PlatformNewAPI {
 			path = "/api/token/?p=" + strconv.Itoa(page) + "&page_size=100"
 			opts = newAPIRequestOptions(session)
@@ -225,7 +225,7 @@ func (s *PlatformService) CreateSecurityKey(ctx context.Context, session Session
 		body[k] = v
 	}
 	path := "/api/v1/keys"
-	opts := requestOptions{Context: ctx, Method: http.MethodPost, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS}
+	opts := requestOptions{Context: ctx, Availability: session.availability, Method: http.MethodPost, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS}
 	if session.Platform == PlatformNewAPI {
 		path = "/api/token/"
 		opts = newAPIRequestOptionsWith(session, http.MethodPost, body)
@@ -268,7 +268,7 @@ func (s *PlatformService) ConfigureSecurityKey(ctx context.Context, session Sess
 	for k, v := range config {
 		body[k] = v
 	}
-	opts := requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Method: http.MethodPut, Body: body}
+	opts := requestOptions{Context: ctx, Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Method: http.MethodPut, Body: body}
 	path := "/api/v1/keys/" + url.PathEscape(id)
 	if session.Platform == PlatformNewAPI {
 		path = "/api/token/"
@@ -321,7 +321,7 @@ func (s *PlatformService) VerifySecurityConfig(ctx context.Context, session Sess
 
 func (s *PlatformService) DeleteSecurityKey(ctx context.Context, session Session, id string) error {
 	path := "/api/v1/keys/" + url.PathEscape(id)
-	opts := requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Method: http.MethodDelete}
+	opts := requestOptions{Context: ctx, Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Method: http.MethodDelete}
 	if session.Platform == PlatformNewAPI {
 		path = "/api/token/" + url.PathEscape(id)
 		opts = newAPIRequestOptionsWith(session, http.MethodDelete, nil)
@@ -373,7 +373,7 @@ func (s *PlatformService) ReplaceForwardingKey(ctx context.Context, session Sess
 		return fmt.Errorf("渠道凭据不完整")
 	}
 	credentials["api_key"] = newKey
-	_, e = s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+url.PathEscape(id), requestOptions{Context: ctx, Method: http.MethodPut, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Body: map[string]any{"credentials": credentials}})
+	_, e = s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+url.PathEscape(id), requestOptions{Context: ctx, Availability: session.availability, Method: http.MethodPut, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Body: map[string]any{"credentials": credentials}})
 	if e != nil {
 		return fmt.Errorf("自有渠道 Key 更新失败，旧 Key 尚未撤销")
 	}

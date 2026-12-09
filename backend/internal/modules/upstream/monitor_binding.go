@@ -67,7 +67,7 @@ func (s *PlatformService) FindAPIKeyGroup(ctx context.Context, site Site, key st
 	seen := map[string]bool{}
 	for page := 1; page <= 1000; page++ {
 		path := "/api/v1/keys?page=" + strconv.Itoa(page) + "&page_size=100"
-		opts := requestOptions{AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Context: ctx}
+		opts := requestOptions{Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS, Context: ctx}
 		if session.Platform == PlatformNewAPI {
 			path = "/api/token/?p=" + strconv.Itoa(page) + "&page_size=100"
 			opts = newAPIRequestOptions(session)
@@ -200,7 +200,7 @@ func (s *PlatformService) FetchForwardingAccountDetail(ctx context.Context, sess
 }
 
 func (s *PlatformService) forwardingAccountRecord(ctx context.Context, session Session, id string) (map[string]any, error) {
-	r, e := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+url.PathEscape(id), requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS})
+	r, e := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+url.PathEscape(id), requestOptions{Context: ctx, Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS})
 	if e != nil {
 		return nil, fmt.Errorf("无法读取自有渠道凭据: %w", e)
 	}
@@ -234,7 +234,7 @@ func (s *PlatformService) fetchForwardingAccount(ctx context.Context, session Se
 }
 
 func (s *PlatformService) exportForwardingAccount(ctx context.Context, session Session, id string) (map[string]any, error) {
-	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/data?ids="+url.QueryEscape(id)+"&include_proxies=false", requestOptions{Context: ctx, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS})
+	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/data?ids="+url.QueryEscape(id)+"&include_proxies=false", requestOptions{Context: ctx, Availability: session.availability, AccessToken: session.AccessToken, TokenType: session.TokenType, InsecureSkipTLS: session.InsecureSkipTLS})
 	if err != nil {
 		return nil, fmt.Errorf("无法读取渠道完整凭据: %w", err)
 	}

@@ -157,6 +157,7 @@ type UpdateRequest struct {
 
 // SiteSettings 站点级预警覆盖配置。nil 表示使用全局默认值。
 type SiteSettings struct {
+	Disabled             bool              `json:"disabled,omitempty"`
 	KeyWhitelistDisabled bool              `json:"keyWhitelistDisabled,omitempty"`
 	DefaultAPIURL        string            `json:"defaultApiUrl,omitempty"`
 	APIURLManaged        bool              `json:"apiUrlManaged,omitempty"`
@@ -166,6 +167,7 @@ type SiteSettings struct {
 }
 
 type Site struct {
+	availability      *siteAvailability
 	ID                string       `json:"id"`
 	UserID            string       `json:"-"`
 	AdminAccountID    string       `json:"-"`
@@ -217,7 +219,8 @@ type Session struct {
 	TokenType       string
 	// ExpiresAt 是 access token 过期的毫秒时间戳，来自登录/刷新响应的 expires_in。
 	// 临期时由 refreshIfNeeded 用 refresh token 自动换新（refresh token 本身无过期时间）。
-	ExpiresAt *int64
+	ExpiresAt    *int64
+	availability *siteAvailability
 	// QuotaPerUnit 是 new-api 的 quota 换算单位（来自 /api/status 的 quota_per_unit 字段）。
 	// sub2api 不使用此字段。为 0 时回退到默认值 500000。
 	QuotaPerUnit float64
@@ -329,6 +332,8 @@ type BalanceBreakdownItem struct {
 }
 
 type APIKeyProbeOptions struct {
+	availability    *siteAvailability
+	siteDisabled    bool
 	VerifyOutput    bool
 	Recover         bool
 	IdempotencyKey  string

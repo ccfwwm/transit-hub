@@ -36,6 +36,7 @@ type HTTPClient struct {
 
 type requestOptions struct {
 	Context         context.Context
+	Availability    *siteAvailability
 	Method          string
 	Body            any
 	Cookie          string
@@ -173,6 +174,11 @@ func (c *HTTPClient) requestJSONOnce(reqURL string, options requestOptions) (jso
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, release, err := options.Availability.requestContext(ctx)
+	if err != nil {
+		return jsonResponse{}, err
+	}
+	defer release()
 	req, err := http.NewRequestWithContext(ctx, method, reqURL, body)
 	if err != nil {
 		return jsonResponse{}, newRequestError(ErrorInvalidURL, "")
@@ -206,6 +212,9 @@ func (c *HTTPClient) requestJSONOnce(reqURL string, options requestOptions) (jso
 	}
 	response, err := client.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return jsonResponse{}, ctx.Err()
+		}
 		log.Printf("[http-client] 请求失败 url=%s err=%v", reqURL, err)
 		return jsonResponse{}, newRequestError(ErrorNetwork, "")
 	}
@@ -322,6 +331,11 @@ func (c *HTTPClient) requestText(reqURL string, options requestOptions) (textRes
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, release, err := options.Availability.requestContext(ctx)
+	if err != nil {
+		return textResponse{}, err
+	}
+	defer release()
 	req, err := http.NewRequestWithContext(ctx, method, reqURL, body)
 	if err != nil {
 		return textResponse{}, newRequestError(ErrorInvalidURL, "")

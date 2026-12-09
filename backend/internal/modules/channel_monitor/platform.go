@@ -16,7 +16,7 @@ func NewPlatformAdapter(platform *upstream.PlatformService) PlatformAdapter {
 }
 
 func (a PlatformAdapter) FetchKeyModels(ctx context.Context, site upstream.Site, conn my_sites.RealConnection) ([]string, error) {
-	return a.platform.FetchAPIKeyModelIDs(ctx, upstream.APIKeyProbeOptions{BaseURL: upstream.EffectiveAPIURL(site, conn.UpstreamGroupID, conn.UpstreamAPIURL), APIKey: conn.UpstreamKey, InsecureSkipTLS: site.SkipTLSVerify || (site.Session != nil && site.Session.InsecureSkipTLS)})
+	return a.platform.FetchAPIKeyModelIDs(ctx, site.GuardProbe(upstream.APIKeyProbeOptions{BaseURL: upstream.EffectiveAPIURL(site, conn.UpstreamGroupID, conn.UpstreamAPIURL), APIKey: conn.UpstreamKey, InsecureSkipTLS: site.SkipTLSVerify || (site.Session != nil && site.Session.InsecureSkipTLS)}))
 }
 
 func (a PlatformAdapter) ProbeUpstreamConnection(ctx context.Context, site upstream.Site, connection my_sites.RealConnection, options AccountTestOptions) (AccountTestResult, error) {
@@ -24,7 +24,7 @@ func (a PlatformAdapter) ProbeUpstreamConnection(ctx context.Context, site upstr
 	if apiURL == "" {
 		apiURL = upstream.EffectiveAPIURL(site, connection.UpstreamGroupID, connection.UpstreamAPIURL)
 	}
-	result, err := a.platform.ProbeAPIKey(ctx, upstream.APIKeyProbeOptions{
+	result, err := a.platform.ProbeAPIKey(ctx, site.GuardProbe(upstream.APIKeyProbeOptions{
 		Recover:         options.Recover,
 		IdempotencyKey:  options.IdempotencyKey,
 		BaseURL:         apiURL,
@@ -39,7 +39,7 @@ func (a PlatformAdapter) ProbeUpstreamConnection(ctx context.Context, site upstr
 		Adapter:         options.Adapter,
 		PresetModel:     options.PresetModel,
 		InsecureSkipTLS: site.SkipTLSVerify || (site.Session != nil && site.Session.InsecureSkipTLS),
-	})
+	}))
 	if err != nil {
 		return AccountTestResult{
 			Inconclusive: result.Inconclusive}, err
