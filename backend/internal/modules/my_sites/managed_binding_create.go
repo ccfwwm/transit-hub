@@ -3,6 +3,7 @@ package my_sites
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -160,6 +161,7 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 		if err = m.saveProgress(ctx, uid, aid, id, group, "", "", "creating"); err != nil {
 			return RealConnection{}, err
 		}
+		step = "creating"
 	}
 	ips, err := m.sites.keyIPs(ctx, uid, aid, site.ID, req.UpstreamGroupID)
 	if err != nil {
@@ -169,8 +171,19 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 	if err != nil {
 		return RealConnection{}, err
 	}
-	keyID, secret, err := m.ensureManagedKey(ctx, site, keyID, name, config, step != "ready")
+	var pending *pendingKeyError
+	var supplied *PendingKeyInput
+	if req.PendingKey != nil && req.PendingKey.OwnGroupID == group {
+		supplied = req.PendingKey
+	}
+	keyID, secret, err := m.ensureManagedKey(ctx, site, keyID, name, config, step != "ready", supplied)
 	if err != nil {
+		if errors.As(err, &pending) {
+			pending.OwnGroupID = group
+			if err := m.saveProgress(ctx, uid, aid, id, group, pending.TokenID, accountID, step); err != nil {
+				return RealConnection{}, err
+			}
+		}
 		return RealConnection{}, err
 	}
 	if step != "ready" {

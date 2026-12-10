@@ -2,6 +2,7 @@ import type {
   MySiteMapping,
   MySiteMappingOptionsResponse,
   MySiteStatus,
+  PendingConnectionKey,
   RealBindRequest,
   RealConnectRequest,
   RealConnectResponse,
@@ -29,6 +30,13 @@ const authHeaders = (): HeadersInit => {
 
 type AdminErrorPayload = {
   message?: string
+  pendingKey?: PendingConnectionKey
+}
+
+export class PendingConnectionKeyError extends Error {
+  constructor(message: string, readonly pendingKey: PendingConnectionKey) {
+    super(message)
+  }
 }
 
 const requestJson = async <T>(path: string, options: RequestInit = {}): Promise<T> => {
@@ -56,6 +64,9 @@ const requestJson = async <T>(path: string, options: RequestInit = {}): Promise<
       throw new Error(authUnauthorizedErrorKey)
     }
 
+    if (payload.pendingKey && payload.message) {
+      throw new PendingConnectionKeyError(payload.message, payload.pendingKey)
+    }
     throw new Error(payload.message ?? 'admin.mySites.errors.request')
   }
 

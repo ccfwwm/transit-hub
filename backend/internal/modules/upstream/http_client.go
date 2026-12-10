@@ -233,6 +233,12 @@ func (c *HTTPClient) requestJSONOnce(reqURL string, options requestOptions) (jso
 			requestErr.Platform = PlatformSub2API
 			return jsonResponse{}, requestErr
 		}
+		if response.StatusCode == http.StatusForbidden && method == http.MethodPost &&
+			strings.Contains(req.URL.Path, "/api/token/") && strings.HasSuffix(req.URL.Path, "/key") {
+			if record, ok := payload.(map[string]any); ok && safeString(record, "message") == "系统访问令牌不能读取密钥，请在网页登录后查看" {
+				return jsonResponse{}, &RequestError{MessageKey: ErrorTokenWebLoginRequired, Platform: PlatformNewAPI, HTTPStatus: response.StatusCode}
+			}
+		}
 		return jsonResponse{}, requestErrorForStatus(response.StatusCode, response.Header.Get("Retry-After"))
 	}
 	if readErr != nil {

@@ -2277,7 +2277,13 @@ func (s *PlatformService) searchNewAPITokenByName(session Session, name string) 
 
 // FetchNewAPITokenKey 调用 /api/token/:id/key 获取完整的 token key。
 func (s *PlatformService) FetchNewAPITokenKey(session Session, tokenID string) (string, error) {
-	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/token/"+tokenID+"/key", newAPIRequestOptionsWith(session, http.MethodPost, nil))
+	return s.fetchNewAPITokenKey(context.Background(), session, tokenID)
+}
+
+func (s *PlatformService) fetchNewAPITokenKey(ctx context.Context, session Session, tokenID string) (string, error) {
+	opts := newAPIRequestOptionsWith(session, http.MethodPost, nil)
+	opts.Context = ctx
+	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/token/"+url.PathEscape(tokenID)+"/key", opts)
 	if err != nil {
 		return "", err
 	}

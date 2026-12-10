@@ -3,6 +3,7 @@ package my_sites
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -70,6 +71,9 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			}}
 			keyCreates, accountCreates := 0, 0
 			failSwitch := true
+			const restrictedKey = "abcd123456789012wxyz"
+			restrictKeyReveal := false
+			usageCalls := 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				path := r.URL.Path
@@ -89,6 +93,7 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 						map[string]any{"id": 9, "name": "Ultra"},
 						map[string]any{"id": 10, "name": "Enterprise"},
 						map[string]any{"id": 11, "name": "Team"},
+						map[string]any{"id": 12, "name": "Stable"},
 					})
 				case path == "/api/v1/keys" || path == "/api/token/":
 					switch r.Method {
@@ -99,6 +104,9 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 						id := 14 + keyCreates
 						record["id"] = id
 						record["key"] = newCredential + strconv.Itoa(id)
+						if restrictKeyReveal {
+							record["key"] = "abcd**********wxyz"
+						}
 						keyRecords[strconv.Itoa(id)] = record
 						keyCreates++
 						send(record)
@@ -110,6 +118,19 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 						}
 						send(keyRecords[id])
 					}
+				case restrictKeyReveal && path == "/api/token/17/key":
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = w.Write([]byte(`{"success":false,"message":"系统访问令牌不能读取密钥，请在网页登录后查看"}`))
+				case restrictKeyReveal && path == "/api/usage/token/":
+					usageCalls++
+					if r.Header.Get("Authorization") != "Bearer sk-"+restrictedKey {
+						w.WriteHeader(http.StatusUnauthorized)
+						return
+					}
+					if r.Header.Get("New-Api-User") != "" || r.Header.Get("Cookie") != "" {
+						t.Error("token usage must authenticate using the supplied Key alone")
+					}
+					send(map[string]any{"object": "token_usage", "name": keyRecords["17"]["name"]})
 				case strings.HasPrefix(path, "/api/v1/keys/") || strings.HasPrefix(path, "/api/token/"):
 					id := strings.Split(strings.TrimPrefix(strings.TrimPrefix(path, "/api/v1/keys/"), "/api/token/"), "/")[0]
 					record := keyRecords[id]
@@ -235,6 +256,28 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			retry, err := manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
 			if err != nil || len(retry.Connections) != 3 || retry.Connections[1].ID != created.Connections[1].ID || keyCreates != 3 || accountCreates != 3 {
 				t.Fatalf("repeat request did not reuse existing bindings: %v", err)
+			}
+			if platform != upstream.PlatformNewAPI {
+				return
+			}
+			restrictKeyReveal = true
+			req.OwnGroupIDs = []string{"12"}
+			req.TestModelID = nil
+			_, err = manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
+			var pending *pendingKeyError
+			if !errors.As(err, &pending) || pending.TokenID != "17" || pending.OwnGroupID != "12" ||
+				pending.Message != upstream.ErrorTokenWebLoginRequired || keyCreates != 4 || accountCreates != 3 {
+				t.Fatalf("expected a pending Key before provisioning: pending=%+v keys=%d accounts=%d err=%v", pending, keyCreates, accountCreates, err)
+			}
+			req.PendingKey = &PendingKeyInput{OwnGroupID: "12", TokenID: "17", Key: "abcd987654321098wxyz"}
+			_, err = manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
+			if !errors.As(err, &pending) || pending.Message != ErrorPastedKeyMismatch || keyCreates != 4 || accountCreates != 3 || usageCalls != 1 {
+				t.Fatalf("wrong key should fail upstream verification: keys=%d accounts=%d usage calls=%d err=%v", keyCreates, accountCreates, usageCalls, err)
+			}
+			req.PendingKey.Key = "sk-" + restrictedKey
+			resumed, err := manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
+			if err != nil || resumed.Connection.UpstreamKeyID != "17" || resumed.Connection.UpstreamKey != req.PendingKey.Key || keyCreates != 4 || accountCreates != 4 {
+				t.Fatalf("resume should provision only the missing account: keys=%d accounts=%d err=%v", keyCreates, accountCreates, err)
 			}
 		})
 	}

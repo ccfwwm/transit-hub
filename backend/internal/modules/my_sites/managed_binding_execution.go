@@ -3,6 +3,7 @@ package my_sites
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -209,7 +210,7 @@ func (m *KeyManagement) splitBinding(ctx context.Context, conn RealConnection, s
 			}
 		}
 		var secret string
-		childKey, secret, err = m.ensureManagedKey(ctx, site, childKey, target.Name, cfg, step != "ready")
+		childKey, secret, err = m.ensureManagedKey(ctx, site, childKey, target.Name, cfg, step != "ready", nil)
 		if err != nil {
 			return out, fmt.Errorf("分组 %s 创建 Key %w", target.GroupName, err)
 		}
@@ -377,7 +378,7 @@ func (m *KeyManagement) setManagedAccountGroups(ctx context.Context, session ups
 	return nil
 }
 
-func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Site, id, name string, cfg map[string]any, configure bool) (string, string, error) {
+func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Site, id, name string, cfg map[string]any, configure bool, supplied *PendingKeyInput) (string, string, error) {
 	if id == "" {
 		keys, err := m.platform.SecurityKeys(ctx, *site.Session)
 		if err != nil {
@@ -403,6 +404,27 @@ func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Sit
 		return "", "", fmt.Errorf("新 Key 读回失败")
 	}
 	secret, err := m.platform.KeySecret(ctx, *site.Session, id, record)
+	var requestErr *upstream.RequestError
+	if errors.As(err, &requestErr) && requestErr.MessageKey == upstream.ErrorTokenWebLoginRequired {
+		if !upstream.SecurityKeyGroupMatches(site.Platform, record, keyString(cfg["group"])) {
+			return "", "", requestError(ErrorInvalidGroup)
+		}
+		pending := &pendingKeyError{Message: requestErr.MessageKey, TokenID: id, TokenName: name}
+		if supplied == nil {
+			return "", "", pending
+		}
+		pending.Message = ErrorPastedKeyMismatch
+		if supplied.TokenID != id {
+			return "", "", pending
+		}
+		secret, err = m.platform.VerifyNewAPIPastedKey(ctx, *site.Session, record, supplied.Key)
+		if err != nil {
+			if !errors.As(err, &requestErr) || requestErr.MessageKey != upstream.ErrorAuth {
+				pending.Message = ErrorPastedKeyUnverified
+			}
+			return "", "", pending
+		}
+	}
 	if err != nil {
 		return "", "", err
 	}

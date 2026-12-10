@@ -31,14 +31,53 @@ func ManagedKeyConfig(platform Platform, record map[string]any) map[string]any {
 }
 
 func (s *PlatformService) KeySecret(ctx context.Context, session Session, id string, record map[string]any) (string, error) {
-	if session.Platform == PlatformNewAPI {
-		return s.SecurityTokenKey(ctx, session, id)
-	}
 	key := safeString(record, "key")
+	if session.Platform == PlatformNewAPI {
+		if len(key) >= 16 && !strings.Contains(key, "*") {
+			return key, nil
+		}
+		key, err := s.fetchNewAPITokenKey(ctx, session, id)
+		if err != nil {
+			return "", err
+		}
+		if len(key) < 16 || strings.Contains(key, "*") {
+			return "", newRequestError(ErrorInvalidResponse, PlatformNewAPI)
+		}
+		return key, nil
+	}
 	if key == "" || strings.Contains(key, "*") {
 		return "", fmt.Errorf("上游未返回完整 Key")
 	}
 	return key, nil
+}
+
+// VerifyNewAPIPastedKey checks the visible parts of the stored token and asks
+// the upstream to authenticate the supplied credential and return its name.
+func (s *PlatformService) VerifyNewAPIPastedKey(ctx context.Context, session Session, record map[string]any, value string) (string, error) {
+	key := strings.TrimPrefix(strings.TrimSpace(value), "sk-")
+	masked := strings.TrimPrefix(safeString(record, "key"), "sk-")
+	first, last := strings.IndexByte(masked, '*'), strings.LastIndexByte(masked, '*')
+	if len(key) < 16 || len(key) > 256 || strings.ContainsAny(key, "* \t\r\n") ||
+		first < 4 || len(masked)-last-1 < 4 || last < first ||
+		strings.Trim(masked[first:last+1], "*") != "" ||
+		!strings.HasPrefix(key, masked[:first]) || !strings.HasSuffix(key, masked[last+1:]) {
+		return "", newRequestError(ErrorAuth, PlatformNewAPI)
+	}
+	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/usage/token/", requestOptions{
+		Context: ctx, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS, AccessToken: "sk-" + key,
+	})
+	if err != nil {
+		return "", err
+	}
+	usage := dataRecord(response.Payload)
+	name := safeString(usage, "name")
+	if safeString(usage, "object") != "token_usage" || name == "" {
+		return "", newRequestError(ErrorInvalidResponse, PlatformNewAPI)
+	}
+	if name != safeString(record, "name") {
+		return "", newRequestError(ErrorAuth, PlatformNewAPI)
+	}
+	return "sk-" + key, nil
 }
 
 func (s *PlatformService) RenameManagedKey(ctx context.Context, session Session, id, name string) error {

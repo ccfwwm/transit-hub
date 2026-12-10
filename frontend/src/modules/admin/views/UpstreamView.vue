@@ -7,6 +7,7 @@ import GroupModelStatus from '../components/GroupModelStatus.vue'
 import GroupKeyPolicy from '../components/GroupKeyPolicy.vue'
 import GroupAPIAddress from '../components/GroupAPIAddress.vue'
 import GroupBindingList from '../components/GroupBindingList.vue'
+import PendingConnectionKeyField from '../components/PendingConnectionKeyField.vue'
 import UpstreamWhitelistDialog from '../components/upstream/UpstreamWhitelistDialog.vue'
 import { keyJobMessage, previewKeyRotation, rotateKeys } from '../api/keyRotation'
 import ModelHealthExplorer from '../components/ModelHealthExplorer.vue'
@@ -24,6 +25,7 @@ import { getStrategySettings, saveStrategySettings } from '../api/settings'
 import { getMySiteMappingOptions, listRealConnections, realConnect, realDisconnect, updateRealConnectionGroups } from '../api/mySites'
 import { listGroupRates } from '../api/groupRates'
 import { useUpstreamSites } from '../composables/useUpstreamSites'
+import { usePendingConnectionKey } from '../composables/usePendingConnectionKey'
 import SiteSettingsModal from '../components/upstream/SiteSettingsModal.vue'
 import type { StrategySettings } from '../types/settings'
 import type { UpstreamGroupInfo, UpstreamMetricValue, UpstreamSite, UpstreamSiteForm, UpstreamStatus } from '../types/upstream'
@@ -31,7 +33,7 @@ import type { MySiteMappingOwnGroupOption, RealConnection } from '../types/mySit
 import { NEW_API_CHANNEL_TYPES } from '../types/mySites'
 import type { GroupRate } from '../types/groupRates'
 
-const { t } = useI18n()
+const { t, te } = useI18n()
 
 const searchQuery = ref('')
 const statusFilter = ref<'active' | 'disabled' | 'all'>('active')
@@ -109,6 +111,10 @@ const groupActionGroup = ref<UpstreamGroupInfo | null>(null)
 const groupActionConnectionID = ref('')
 const groupActionSite = ref<UpstreamSite | null>(null)
 const groupActionOwnGroupIds = ref<string[]>([])
+const { pendingKey, pastedKey, pendingInput, capturePendingKey } = usePendingConnectionKey()
+watch(groupActionOwnGroupIds, groups => {
+  if (pendingKey.value && !groups.includes(pendingKey.value.ownGroupId)) capturePendingKey()
+}, { deep: true })
 const groupActionSearch = ref('')
 const groupActionTestModel = ref('')
 const groupActionAllowHigherRate = ref(false)
@@ -508,9 +514,11 @@ const needsUpstreamTypeChoice = computed(() => {
 })
 const canCreateGroupBinding = computed(() => !actionConnection.value && !!adminPlatform.value && !groupOptionsLoading.value
   && groupActionOwnGroupIds.value.length > 0
+  && (!pendingKey.value || !!pendingInput.value?.key)
   && groupActionOwnGroupIds.value.every(id => unusedOwnGroups.value.some(group => group.id === id))
   && (adminPlatform.value === 'newapi' ? groupChannelType.value > 0 : !!groupActionType.value))
 const chooseGroupConnection = (id: string) => {
+  capturePendingKey()
   groupActionConnectionID.value = id
   const connection = chosenGroupConnections.value.find(item => item.id === id)
   groupActionOwnGroupIds.value = [...(connection?.ownGroupIds || [])]
@@ -555,6 +563,7 @@ const openGroupAction = async (site: UpstreamSite, group: UpstreamGroupInfo) => 
 
 const closeGroupAction = () => {
   if (isGroupActionLoading.value || groupOptionsLoading.value) return
+  capturePendingKey()
   isGroupActionOpen.value = false
   groupActionGroup.value = null
   groupActionSite.value = null
@@ -577,6 +586,7 @@ const submitGroupAction = async () => {
       groupType: groupActionType.value,
       channelType: adminPlatform.value === 'newapi' ? groupChannelType.value : undefined,
       ownGroupIds: groupActionOwnGroupIds.value,
+      pendingKey: pendingInput.value,
       testModelId: groupActionTestModel.value,
       allowWhenUpstreamRateGteOwn: groupActionAllowHigherRate.value,
     })
@@ -587,7 +597,9 @@ const submitGroupAction = async () => {
   } catch (error) {
     await loadGroupConnections()
     groupActionOwnGroupIds.value = groupActionOwnGroupIds.value.filter(id => unusedOwnGroups.value.some(group => group.id === id))
-    groupActionError.value = error instanceof Error ? t(error.message) : t('admin.upstream.errors.request')
+    capturePendingKey(error)
+    const message = error instanceof Error ? error.message : 'admin.upstream.errors.request'
+    groupActionError.value = te(message) ? t(message) : message
   } finally {
     isGroupActionLoading.value = false
   }
@@ -1423,11 +1435,12 @@ onBeforeUnmount(() => {
                 <input v-model="groupActionOwnGroupIds" type="checkbox" :value="ownGroup.id" :disabled="isGroupActionLoading || groupOptionsLoading" class="h-4 w-4 accent-primary" />
               </label>
             </div>
+            <PendingConnectionKeyField v-if="pendingKey" v-model="pastedKey" :pending="pendingKey" :disabled="isGroupActionLoading" class="mt-4" />
             <div class="mt-5 flex justify-end gap-2">
               <Button variant="secondary" :disabled="isGroupActionLoading" @click="closeGroupAction">{{ t('admin.groupRates.actions.cancel') }}</Button>
               <Button :disabled="isGroupActionLoading || !canCreateGroupBinding" @click="submitGroupAction">
                 <Loader2 v-if="isGroupActionLoading" class="h-4 w-4 animate-spin" />
-                {{ adminPlatform === 'sub2api' ? '创建 Key 并对接' : t('admin.groupRates.actions.connect') }}
+                {{ pendingKey ? t('admin.mySites.pendingKey.continue') : adminPlatform === 'sub2api' ? '创建 Key 并对接' : t('admin.groupRates.actions.connect') }}
               </Button>
             </div>
           </template>

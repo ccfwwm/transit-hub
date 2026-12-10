@@ -911,6 +911,7 @@ export default {
         credentialsUnavailable: 'No saved password is available. Edit this site and enter its password again.',
         request: 'The upstream API request failed. Try again later.',
         tokenCreationRejected: 'The upstream rejected Key creation. Check group permissions and account limits.',
+        tokenWebLoginRequired: 'Sign in to the upstream website to copy the full key. System access tokens cannot read it.',
         invalidResponse: 'The upstream returned non-JSON or malformed content, possibly a login page, protection page, or gateway error.',
         tokenMissing: 'Login succeeded but no access token was returned.',
         detect: 'The platform could not be auto-detected. Choose a platform and try again.',
@@ -1214,7 +1215,19 @@ export default {
       }
     },
     mySites: {
+      pendingKey: {
+        label: 'Full upstream key',
+        instructions: 'Find {name} (ID {id}) in the upstream token manager, then copy and paste its full key here.',
+        continue: 'Continue connecting'
+      },
       errors: {
+        authRequired: 'Sign in to your own site first.',
+        adminOnly: 'Your account on your own site requires administrator access.',
+        request: 'The connection request is invalid. Refresh and try again.',
+        network: 'Could not reach TransitHub. Try again later.',
+        unknown: 'Could not connect this group. Try again later.',
+        pastedKeyMismatch: 'This key does not match the pending token. Check the ID and copy the key again.',
+        pastedKeyUnverified: 'The upstream could not verify this key. Try again later or reconnect the upstream with your username and password.',
         invalidAutoPricingConfig: 'Invalid auto-pricing config: primary upstream not in linked upstreams, or min multiplier exceeds max.',
         invalidGroup: 'One of the selected groups no longer exists. Refresh and select again.'
       }

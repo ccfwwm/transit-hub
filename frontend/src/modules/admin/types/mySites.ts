@@ -57,6 +57,13 @@ export interface RealConnectRequest {
   groupType: string
   channelType?: number
   ownGroupIds: string[]
+  pendingKey?: { ownGroupId: string; tokenId: string; key: string }
+}
+
+export interface PendingConnectionKey {
+  ownGroupId: string
+  tokenId: string
+  tokenName: string
 }
 
 export interface NewAPIChannelType {

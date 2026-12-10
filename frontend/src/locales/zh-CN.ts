@@ -911,6 +911,7 @@ export default {
         credentialsUnavailable: '未保存可用的登录密码，请编辑站点并重新输入密码。',
         request: '上游接口请求失败，请稍后重试。',
         tokenCreationRejected: '上游拒绝创建 Key，请检查分组权限或账号额度。',
+        tokenWebLoginRequired: '系统访问令牌无法读取完整 Key，请登录上游网页复制。',
         invalidResponse: '上游返回了非 JSON 或格式无效的内容，可能是登录页、防护页或网关错误。',
         tokenMissing: '登录成功但未返回访问令牌。',
         detect: '无法自动识别平台，请手动选择平台后重试。',
@@ -1214,7 +1215,19 @@ export default {
       }
     },
     mySites: {
+      pendingKey: {
+        label: '完整的上游 Key',
+        instructions: '在上游的令牌管理中找到 {name}（编号 {id}），复制完整 Key 并粘贴到这里。',
+        continue: '继续对接'
+      },
       errors: {
+        authRequired: '请先登录自有站点。',
+        adminOnly: '自有站点账号需要管理员权限。',
+        request: '对接请求无效，请刷新后重新选择。',
+        network: '无法连接 TransitHub，请稍后重试。',
+        unknown: '对接失败，请稍后重试。',
+        pastedKeyMismatch: '这个 Key 与待对接的 Token 不匹配，请核对编号并重新复制。',
+        pastedKeyUnverified: '上游暂时无法校验此 Key。可稍后重试，或使用账号密码重新连接上游。',
         invalidAutoPricingConfig: '自动调价配置无效：主上游不在关联上游中，或最低倍率大于最高倍率。',
         invalidGroup: '选择的分组已不存在，请刷新后重新选择。'
       }

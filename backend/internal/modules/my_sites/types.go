@@ -9,6 +9,8 @@ const (
 	ErrorUnknown                = "admin.mySites.errors.unknown"
 	ErrorInvalidGroup           = "admin.mySites.errors.invalidGroup"
 	ErrorInvalidAutoPricingConf = "admin.mySites.errors.invalidAutoPricingConfig"
+	ErrorPastedKeyMismatch      = "admin.mySites.errors.pastedKeyMismatch"
+	ErrorPastedKeyUnverified    = "admin.mySites.errors.pastedKeyUnverified"
 )
 
 // MappingRequest 前端保存映射关系时的请求体，包含自动调价配置字段。
@@ -110,15 +112,31 @@ type GroupOption struct {
 // 前端传入上游站点 ID、上游分组 ID/名称和自有分组 ID 列表。
 // GroupType 可选：为空时后端从上游站点缓存的分组列表中自动识别平台类型。
 type RealConnectRequest struct {
-	AllowWhenUpstreamRateGteOwn *bool    `json:"allowWhenUpstreamRateGteOwn,omitempty"`
-	TestModelID                 *string  `json:"testModelId,omitempty"`
-	UpstreamSiteID              string   `json:"upstreamSiteId"`
-	UpstreamGroupID             string   `json:"upstreamGroupId"`
-	UpstreamGroupName           string   `json:"upstreamGroupName"`
-	GroupType                   string   `json:"groupType"`
-	ChannelType                 int      `json:"channelType"`
-	OwnGroupIDs                 []string `json:"ownGroupIds"`
+	AllowWhenUpstreamRateGteOwn *bool            `json:"allowWhenUpstreamRateGteOwn,omitempty"`
+	TestModelID                 *string          `json:"testModelId,omitempty"`
+	UpstreamSiteID              string           `json:"upstreamSiteId"`
+	UpstreamGroupID             string           `json:"upstreamGroupId"`
+	UpstreamGroupName           string           `json:"upstreamGroupName"`
+	GroupType                   string           `json:"groupType"`
+	ChannelType                 int              `json:"channelType"`
+	OwnGroupIDs                 []string         `json:"ownGroupIds"`
+	PendingKey                  *PendingKeyInput `json:"pendingKey,omitempty"`
 }
+
+type PendingKeyInput struct {
+	OwnGroupID string `json:"ownGroupId"`
+	TokenID    string `json:"tokenId"`
+	Key        string `json:"key"`
+}
+
+type pendingKeyError struct {
+	Message    string `json:"message"`
+	OwnGroupID string `json:"ownGroupId"`
+	TokenID    string `json:"tokenId"`
+	TokenName  string `json:"tokenName"`
+}
+
+func (e *pendingKeyError) Error() string { return e.Message }
 
 // RealDisconnectRequest 取消真实对接请求体。
 // Mode: "unlink" 仅删除本地绑定记录，"full" 同时删除上游 Key 和 admin 转发账号。

@@ -82,6 +82,14 @@ func (h *Handler) realConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	response, err := h.service.RealConnect(r.Context(), userID, req)
 	if err != nil {
+		var pending *pendingKeyError
+		if errors.As(err, &pending) {
+			httpjson.Write(w, http.StatusConflict, struct {
+				Message    string           `json:"message"`
+				PendingKey *pendingKeyError `json:"pendingKey"`
+			}{pending.Message, pending})
+			return
+		}
 		if h.service.keyManagement != nil && len(response.Connections) > 0 {
 			httpjson.Write(w, http.StatusConflict, map[string]any{"message": err.Error(), "connections": response.Connections})
 			return
@@ -190,6 +198,10 @@ func (h *Handler) realDisconnect(w http.ResponseWriter, r *http.Request) {
 }
 
 func writeError(w http.ResponseWriter, err error) {
+	if errors.Is(err, upstream.ErrSiteDisabled) {
+		httpjson.WriteError(w, http.StatusConflict, upstream.ErrSiteDisabled.Error())
+		return
+	}
 	var settingsErr upstream.ModelSettingsError
 	if errors.As(err, &settingsErr) {
 		httpjson.WriteError(w, http.StatusBadRequest, settingsErr.Error())

@@ -34,6 +34,7 @@ const (
 	ErrorRequest                = "admin.upstream.errors.request"
 	ErrorInvalidResponse        = "admin.upstream.errors.invalidResponse"
 	ErrorTokenCreationRejected  = "admin.upstream.errors.tokenCreationRejected"
+	ErrorTokenWebLoginRequired  = "admin.upstream.errors.tokenWebLoginRequired"
 	ErrorUnknown                = "admin.upstream.errors.unknown"
 	ErrorCredentialsUnavailable = "admin.upstream.errors.credentialsUnavailable"
 	ErrorLoginAgreementRequired = "admin.upstream.errors.loginAgreementRequired"

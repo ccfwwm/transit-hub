@@ -181,18 +181,8 @@ func securityRequestError(message string, e error) error {
 func (s *PlatformService) SecurityTokenKey(ctx context.Context, session Session, id string) (string, error) {
 	// Older New API forks expose full values in detail/list and have no /key
 	// action; newer releases mask them and require the authenticated action.
-	m, _, e := s.ReadSecurityKey(ctx, session, id)
-	if e == nil {
-		key := safeString(m, "key")
-		if len(key) >= 16 && !strings.Contains(key, "*") {
-			return key, nil
-		}
-	}
-	key, e := s.FetchNewAPITokenKey(session, id)
-	if e != nil || len(key) < 16 || strings.Contains(key, "*") {
-		return "", fmt.Errorf("无法读取完整 Token，请核对上游权限")
-	}
-	return key, nil
+	m, _, _ := s.ReadSecurityKey(ctx, session, id)
+	return s.KeySecret(ctx, session, id, m)
 }
 
 // customKey is generated and encrypted before the network request. A lost
