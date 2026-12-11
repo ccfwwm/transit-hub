@@ -1,4 +1,4 @@
-name: Deploy TransitHub to codemeaixyz
+name: Deploy TransitHub to aicodeme
 
 on:
   push:
@@ -57,9 +57,9 @@ jobs:
           trap 'rm -rf "$ssh_dir"' EXIT
           printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
           printf '%s\n' "$KNOWN_HOSTS" > "$ssh_dir/known_hosts"
-          ssh=(ssh -T -p 19565 -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
+          ssh=(ssh -T -p 20438 -i "$ssh_dir/key" -o IdentitiesOnly=yes -o BatchMode=yes
                -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$ssh_dir/known_hosts"
-               -o ConnectTimeout=20 -o ServerAliveInterval=15 root@206.82.2.46)
+               -o ConnectTimeout=20 -o ServerAliveInterval=15 root@38.150.116.202)
           if [[ "$VERIFY_ONLY" == true ]]; then
             "${ssh[@]}" verify </dev/null
           else
