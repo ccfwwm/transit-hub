@@ -44,6 +44,8 @@ type requestOptions struct {
 	AccessToken     string
 	TokenType       string
 	InsecureSkipTLS bool
+	Headers         http.Header
+	NoRedirect      bool
 }
 
 type jsonResponse struct {
@@ -203,8 +205,16 @@ func (c *HTTPClient) requestJSONOnce(reqURL string, options requestOptions) (jso
 	if options.UserID != "" {
 		req.Header.Set("New-Api-User", options.UserID)
 	}
+	for key, values := range options.Headers {
+		req.Header[key] = values
+	}
 
 	client := c.requestClient(options.InsecureSkipTLS)
+	if options.NoRedirect {
+		copy := *client
+		copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &copy
+	}
 	if method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/api/v1/admin/accounts/data") {
 		if err := c.waitAccountExport(ctx, req.URL.Scheme+"://"+strings.ToLower(req.URL.Host)); err != nil {
 			return jsonResponse{}, err

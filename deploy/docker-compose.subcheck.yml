@@ -15,7 +15,7 @@ services:
     env_file:
       - ../.env.production
     environment:
-      APP_VERSION: "2.2.34"
+      APP_VERSION: "2.2.35"
 
   postgres:
     image: postgres:16-alpine

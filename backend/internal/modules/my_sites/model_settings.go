@@ -44,21 +44,79 @@ func (s *Service) bindingModelSettings(ctx context.Context, userID, id string, u
 	if update == nil {
 		return s.platformService.FetchForwardingModelSettings(ctx, state.Session, conn.AdminAccountID)
 	}
-	if s.keyManagement != nil {
-		unlock, err := s.keyManagement.lockBindingMutation(ctx, *conn)
-		if err != nil {
-			return upstream.ForwardingModelSettings{}, err
-		}
-		defer unlock()
-		fresh, err := s.connRepository.GetRealConnection(ctx, id, userID, state.AdminAccountID)
-		if err != nil {
-			return upstream.ForwardingModelSettings{}, err
-		}
-		if fresh == nil || fresh.AdminAccountID != conn.AdminAccountID || fresh.UpstreamKeyID != conn.UpstreamKeyID {
-			return upstream.ForwardingModelSettings{}, requestError(ErrorRequest)
-		}
+	conn, unlock, err := s.lockModelSettingsBinding(ctx, conn)
+	if err != nil {
+		return upstream.ForwardingModelSettings{}, err
 	}
+	defer unlock()
 	return s.platformService.UpdateForwardingModelSettings(ctx, state.Session, conn.AdminAccountID, *update)
+}
+
+func (s *Service) lockModelSettingsBinding(ctx context.Context, conn *RealConnection) (*RealConnection, func(), error) {
+	if s.keyManagement == nil {
+		return conn, func() {}, nil
+	}
+	unlock, err := s.keyManagement.lockBindingMutation(ctx, *conn)
+	if err != nil {
+		return nil, nil, err
+	}
+	fresh, err := s.connRepository.GetRealConnection(ctx, conn.ID, conn.UserID, conn.WorkspaceAdminAccountID)
+	if err == nil && (fresh == nil || fresh.AdminAccountID != conn.AdminAccountID ||
+		fresh.UpstreamSiteID != conn.UpstreamSiteID || fresh.UpstreamGroupID != conn.UpstreamGroupID ||
+		fresh.UpstreamKeyID != conn.UpstreamKeyID) {
+		err = requestError(ErrorRequest)
+	}
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return fresh, unlock, nil
+}
+
+func (h *Handler) syncBindingModelAllowlist(w http.ResponseWriter, r *http.Request) {
+	userID, ok := authctx.UserID(r.Context())
+	if !ok {
+		httpjson.WriteError(w, http.StatusUnauthorized, "auth.errors.unauthorized")
+		return
+	}
+	result, err := h.service.syncBindingModels(r.Context(), userID, r.PathValue("id"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, result)
+}
+
+func (s *Service) syncBindingModels(ctx context.Context, userID, id string) (upstream.ForwardingModelSync, error) {
+	var result upstream.ForwardingModelSync
+	if s.connRepository == nil || s.upstreamLookup == nil {
+		return result, requestError(ErrorRequest)
+	}
+	state, err := s.sub2APIWorkspace(ctx, userID)
+	if err != nil {
+		return result, err
+	}
+	conn, err := s.connRepository.GetRealConnection(ctx, id, userID, state.AdminAccountID)
+	if err != nil {
+		return result, err
+	}
+	if conn == nil || !validSub2APIGroupID(conn.AdminAccountID) {
+		return result, requestError(ErrorRequest)
+	}
+	conn, unlock, err := s.lockModelSettingsBinding(ctx, conn)
+	if err != nil {
+		return result, err
+	}
+	defer unlock()
+	site, err := s.upstreamLookup.GetSite(ctx, conn.UpstreamSiteID)
+	if err != nil {
+		return result, err
+	}
+	if site == nil || site.UserID != userID || site.AdminAccountID != state.AdminAccountID {
+		return result, requestError(ErrorRequest)
+	}
+	return s.platformService.SyncForwardingModels(ctx, state.Session, conn.AdminAccountID, *site,
+		conn.UpstreamGroupID, conn.UpstreamAPIURL, conn.UpstreamKey)
 }
 
 func validSub2APIGroupID(id string) bool {

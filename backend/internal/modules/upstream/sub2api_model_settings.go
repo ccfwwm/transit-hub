@@ -168,10 +168,8 @@ func (s *PlatformService) UpdateForwardingModelSettings(ctx context.Context, ses
 			body["extra"] = extra
 		}
 	}
-	options := sub2APIRequestOptions(session)
-	options.Context, options.Method, options.Body = ctx, http.MethodPut, body
-	if _, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+url.PathEscape(id), options); err != nil {
-		return ForwardingModelSettings{}, ModelSettingsError(securityRequestError("Sub2API 拒绝保存转发账号模型设置，请检查模型和协议配置", err).Error())
+	if err := s.putForwardingModelSettings(ctx, session, id, body); err != nil {
+		return ForwardingModelSettings{}, err
 	}
 	saved, err := s.FetchForwardingModelSettings(ctx, session, id)
 	if err != nil {
@@ -183,6 +181,15 @@ func (s *PlatformService) UpdateForwardingModelSettings(ctx context.Context, ses
 		return ForwardingModelSettings{}, ModelSettingsError("Sub2API 账号模型设置回读不一致")
 	}
 	return saved, nil
+}
+
+func (s *PlatformService) putForwardingModelSettings(ctx context.Context, session Session, id string, body map[string]any) error {
+	options := sub2APIRequestOptions(session)
+	options.Context, options.Method, options.Body = ctx, http.MethodPut, body
+	if _, err := s.httpClient.requestJSON(session.BaseURL+"/api/v1/admin/accounts/"+url.PathEscape(id), options); err != nil {
+		return ModelSettingsError(securityRequestError("Sub2API 拒绝保存转发账号模型设置，请检查模型和协议配置", err).Error())
+	}
+	return nil
 }
 
 func forwardingModelSettings(record map[string]any) (ForwardingModelSettings, error) {

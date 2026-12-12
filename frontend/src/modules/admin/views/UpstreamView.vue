@@ -22,9 +22,10 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip } from '@/components/ui/tooltip'
 import { getStrategySettings, saveStrategySettings } from '../api/settings'
-import { getMySiteMappingOptions, listRealConnections, realConnect, realDisconnect, updateRealConnectionGroups } from '../api/mySites'
+import { getMySiteMappingOptions, listRealConnections, realConnect, realDisconnect, syncForwardingModels, updateRealConnectionGroups } from '../api/mySites'
 import { listGroupRates } from '../api/groupRates'
 import { useUpstreamSites } from '../composables/useUpstreamSites'
+import { useAdminAccounts } from '../composables/useAdminAccounts'
 import { usePendingConnectionKey } from '../composables/usePendingConnectionKey'
 import SiteSettingsModal from '../components/upstream/SiteSettingsModal.vue'
 import type { StrategySettings } from '../types/settings'
@@ -34,6 +35,7 @@ import { NEW_API_CHANNEL_TYPES } from '../types/mySites'
 import type { GroupRate } from '../types/groupRates'
 
 const { t, te } = useI18n()
+const { currentAccount } = useAdminAccounts()
 
 const searchQuery = ref('')
 const statusFilter = ref<'active' | 'disabled' | 'all'>('active')
@@ -121,6 +123,8 @@ const groupActionAllowHigherRate = ref(false)
 const isGroupActionOpen = ref(false)
 const connectionsLoaded = ref(false)
 const connectionsError = ref('')
+const modelSync = ref<{ done: number; total: number; updated: number; added: number; skipped: number; mediaMissing: number; errors: string[] }>()
+const modelSyncBusy = computed(() => !!modelSync.value && modelSync.value.done < modelSync.value.total)
 const groupOptionsLoading = ref(false)
 const groupActionType = ref('')
 const groupChannelType = ref(0)
@@ -381,6 +385,46 @@ const loadGroupConnections = async () => {
     connectionsLoaded.value = false
     connectionsError.value = t('admin.groupRates.errors.request')
   }
+}
+
+async function syncAllModelAllowlists() {
+  if (modelSyncBusy.value || !connectionsLoaded.value || currentAccount.value?.platform !== 'sub2api') return
+  const sites = new Map(upstreamSites.value.map(site => [site.id, site]))
+  const groups = new Map<string, RealConnection[]>()
+  let skipped = 0
+  for (const connection of realConnections.value) {
+    if (!/^[1-9]\d*$/.test(connection.adminAccountId)) continue
+    const site = sites.get(connection.upstreamSiteId)
+    if (!site || site.settings.disabled) {
+      skipped++
+      continue
+    }
+    const group = groups.get(site.id) ?? []
+    group.push(connection)
+    groups.set(site.id, group)
+  }
+  const pending = [...groups.values()]
+  const total = pending.reduce((count, group) => count + group.length, 0)
+  modelSync.value = { total, done: 0, updated: 0, added: 0, skipped, mediaMissing: 0, errors: [] }
+  const progress = modelSync.value
+  const worker = async () => {
+    for (let group = pending.shift(); group; group = pending.shift()) {
+      for (const connection of group) {
+        try {
+          const result = await syncForwardingModels(connection.id)
+          progress.added += result.added
+          progress.updated += Number(result.added > 0)
+          progress.mediaMissing += result.mediaNeedsProtocol
+        } catch (err) {
+          const key = err instanceof Error ? err.message : 'admin.mySites.errors.request'
+          progress.errors.push(`${sites.get(connection.upstreamSiteId)?.name ?? connection.upstreamSiteId} · ${connection.adminAccountName || connection.upstreamGroupName} · ${te(key) ? t(key) : key}`)
+        } finally {
+          progress.done++
+        }
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker))
 }
 
 const groupConnections = (site: UpstreamSite, group: UpstreamGroupInfo) => realConnections.value.filter(connection =>
@@ -775,12 +819,31 @@ onBeforeUnmount(() => {
           <RefreshCw v-else class="w-4 h-4" />
           {{ isRefreshing ? t('admin.upstream.refresh.refreshing') : t('admin.upstream.refresh.action') }}
         </Button>
+        <Button v-if="currentAccount?.platform === 'sub2api'" type="button" variant="secondary"
+          class="h-10 rounded-xl px-4 gap-2" :disabled="!connectionsLoaded || !realConnections.length || modelSyncBusy" @click="syncAllModelAllowlists">
+          <Loader2 v-if="modelSyncBusy" class="h-4 w-4 animate-spin" />
+          <RefreshCw v-else class="h-4 w-4" />
+          {{ t('admin.modelSettings.syncAll') }}
+        </Button>
         <Button variant="secondary" class="h-10 shrink-0 rounded-xl px-4" @click="domainsOpen=true">域名白名单</Button>
         <Button @click="isAddModalOpen = true" class="w-full sm:w-auto h-10 rounded-xl px-4 gap-2 bg-primary text-primary-foreground hover:bg-primary/90 shadow-sm">
           <Plus class="w-4 h-4" />
           {{ t('admin.upstream.addSite') }}
         </Button>
       </div>
+    </div>
+    <div v-if="modelSync" class="space-y-2 text-sm">
+      <p role="status" class="text-muted-foreground">
+        {{ modelSyncBusy ? t('admin.modelSettings.syncProgress', modelSync)
+          : t('admin.modelSettings.syncAllResult', { ...modelSync, failed: modelSync.errors.length }) }}
+        <template v-if="!modelSyncBusy && modelSync.mediaMissing"> · {{ t('admin.modelSettings.syncMediaMissing', { count: modelSync.mediaMissing }) }}</template>
+      </p>
+      <details v-if="modelSync.errors.length" class="text-destructive">
+        <summary class="cursor-pointer">{{ t('admin.modelSettings.syncErrors') }}</summary>
+        <ul class="mt-2 max-h-48 list-disc overflow-auto pl-5">
+          <li v-for="(message, index) in modelSync.errors" :key="index">{{ message }}</li>
+        </ul>
+      </details>
     </div>
 
     <!-- Cards Grid -->

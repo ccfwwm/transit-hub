@@ -27,6 +27,7 @@ func RegisterRoutes(mux *http.ServeMux, service *Service) {
 	mux.HandleFunc("PATCH /api/my-sites/real-connections/{id}/groups", handler.updateRealConnectionGroups)
 	mux.HandleFunc("GET /api/my-sites/real-connections/{id}/model-allowlist", handler.bindingModelAllowlist)
 	mux.HandleFunc("PUT /api/my-sites/real-connections/{id}/model-allowlist", handler.bindingModelAllowlist)
+	mux.HandleFunc("POST /api/my-sites/real-connections/{id}/model-allowlist/sync", handler.syncBindingModelAllowlist)
 	mux.HandleFunc("GET /api/my-sites/own-groups/{id}", handler.ownGroupSettings)
 	mux.HandleFunc("PATCH /api/my-sites/own-groups/{id}", handler.ownGroupSettings)
 	mux.HandleFunc("POST /api/my-sites/real-disconnect", handler.realDisconnect)

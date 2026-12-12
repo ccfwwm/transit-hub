@@ -126,3 +126,64 @@ func TestForwardingModelSettingsPreserveNativeAccountConfiguration(t *testing.T)
 		})
 	}
 }
+
+func TestSyncForwardingModelsAddsOnlyUncoveredModels(t *testing.T) {
+	original := map[string]any{"model-a": "upstream-alias", "prefix-*": "wildcard-target"}
+	mapping := original
+	var writes, catalogCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			catalogCalls++
+			if r.Header.Get("Authorization") != "Bearer bound-key" {
+				t.Error("model catalog must use the binding Key")
+			}
+			writeJSON(w, map[string]any{"data": []map[string]string{
+				{"id": "model-a"}, {"id": "prefix-1"}, {"id": "new"}, {"id": "new"},
+			}})
+		case "/api/v1/admin/accounts/32":
+			if r.Method == http.MethodPut {
+				writes++
+				var body struct {
+					Credentials map[string]any
+					Extra       map[string]any
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				if body.Credentials["pool_mode"] != true || body.Extra != nil {
+					t.Error("unrelated settings must be preserved")
+				}
+				mapping, _ = body.Credentials["model_mapping"].(map[string]any)
+			}
+			writeJSON(w, map[string]any{"data": map[string]any{
+				"id": 32, "type": "apikey", "platform": "openai",
+				"credentials": map[string]any{"base_url": "http://" + r.Host, "pool_mode": true, "model_mapping": mapping},
+				"extra":       map[string]any{"openai_passthrough": true},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	service := NewPlatformService(NewHTTPClient(server.Client()))
+	session := Session{Platform: PlatformSub2API, BaseURL: server.URL, AccessToken: "fixture"}
+	site := Site{BaseURL: server.URL}
+	for _, expected := range []int{1, 0} {
+		result, err := service.SyncForwardingModels(context.Background(), session, "32", site, "group", "", "bound-key")
+		if err != nil || result.Added != expected || result.UpstreamCount != 3 || result.Enabled {
+			t.Fatalf("sync = %+v, want %d additions with passthrough filter off, err = %v", result, expected, err)
+		}
+	}
+	want := map[string]any{"model-a": original["model-a"], "prefix-*": original["prefix-*"], "new": "new"}
+	if !reflect.DeepEqual(mapping, want) || writes != 1 {
+		t.Fatalf("mapping = %+v, writes = %d", mapping, writes)
+	}
+	site.Settings.Disabled = true
+	if _, err := service.SyncForwardingModels(context.Background(), session, "32", site, "group", "", "bound-key"); err != ErrSiteDisabled || catalogCalls != 2 {
+		t.Fatalf("disabled sync err = %v, total catalog calls = %d", err, catalogCalls)
+	}
+}

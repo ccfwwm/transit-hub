@@ -50,16 +50,16 @@ const { t } = useI18n()
 const onlySelected = ref(false)
 const {
   settings: allowlist, models: selectableModels, loading: allowlistLoading, saving: allowlistSaving,
-  saved: allowlistSaved, error: allowlistError, warning: catalogWarning, isMedia, isSelected,
+  saved: allowlistSaved, syncing: allowlistSyncing, syncResult, error: allowlistError, warning: catalogWarning, isMedia, isSelected,
   selected, changed: allowlistChanged, restrict, setSelected, selectAll, invert, addModel,
-  removeRestriction, save: saveAllowlist, retry: retryAllowlist,
+  removeRestriction, save: saveAllowlist, sync: syncAllowlist, retry: retryAllowlist,
 } = useForwardingModelSelection(
   () => opened.value && props.allowlistConnectionId && props.groupId
     ? { connectionId: props.allowlistConnectionId, siteId: props.siteId, groupId: props.groupId }
     : undefined,
   () => data.value.items.filter(row => row.model !== '__other__').map(row => row.model),
 )
-const editingDisabled = computed(() => props.allowlistDisabled || allowlistSaving.value)
+const editingDisabled = computed(() => props.allowlistDisabled || allowlistSaving.value || allowlistSyncing.value)
 const invalidEmptySelection = computed(() => !isMedia.value && restrict.value && !selected.value.length)
 const customModel = computed(() => search.value.trim())
 const canAddModel = computed(() => allowlist.value && !isMedia.value && customModel.value
@@ -124,6 +124,10 @@ async function refresh(){if(busy.value)return;busy.value=true;error.value='';try
        <span class="text-muted-foreground">{{ t('admin.modelSettings.modelCount', { count: selected.length }) }}</span>
        <button type="button" class="text-primary disabled:opacity-50" :disabled="editingDisabled || !selectableModels.size" @click="selectAll">{{ t('admin.modelSettings.selectAll') }}</button>
        <button type="button" class="text-primary disabled:opacity-50" :disabled="editingDisabled || !selectableModels.size" @click="invert">{{ t('admin.modelSettings.invertAll') }}</button>
+       <button type="button" class="rounded-md border border-primary/30 px-2.5 py-1.5 font-medium text-primary disabled:opacity-50"
+         :disabled="editingDisabled || allowlistChanged" :title="allowlistChanged ? t('admin.modelSettings.syncSaveFirst') : undefined" @click="syncAllowlist">
+         {{ t(allowlistSyncing ? 'admin.modelSettings.syncing' : 'admin.modelSettings.syncUpstream') }}
+       </button>
        <button v-if="!isMedia && allowlist.enabled" type="button" class="text-primary disabled:opacity-50" :disabled="editingDisabled || !restrict" @click="removeRestriction">{{ t('admin.modelSettings.removeRestriction') }}</button>
        <label class="flex cursor-pointer items-center gap-1.5">
          <input v-model="onlySelected" type="checkbox" class="h-3.5 w-3.5 accent-primary" />
@@ -139,6 +143,10 @@ async function refresh(){if(busy.value)return;busy.value=true;error.value='';try
      <button v-if="allowlistError && !allowlist" type="button" class="text-xs text-primary" @click="retryAllowlist">{{ t('admin.modelSettings.retry') }}</button>
      <p v-if="isMedia && !selectableModels.size" class="text-xs text-muted-foreground">{{ t('admin.modelSettings.mediaEmpty') }}</p>
      <p v-if="catalogWarning" class="text-xs text-muted-foreground">{{ catalogWarning }}</p>
+     <p v-if="syncResult && !allowlistChanged" role="status" class="text-xs text-muted-foreground">
+       {{ t(syncResult.mediaModels ? 'admin.modelSettings.syncMediaResult' : 'admin.modelSettings.syncResult',
+         { added: syncResult.added, total: syncResult.upstreamCount, missing: syncResult.mediaNeedsProtocol }) }}
+     </p>
      <p v-if="allowlistChanged && invalidEmptySelection" class="text-xs text-destructive">{{ t('admin.modelSettings.selectAtLeastOne') }}</p>
    </div>
    <p v-if="activeCheckError || error" role="alert" class="px-5 pb-3 text-sm text-red-500">{{activeCheckError || error}}</p>

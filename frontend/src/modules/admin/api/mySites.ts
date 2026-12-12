@@ -137,6 +137,12 @@ export interface ForwardingModelSettings extends ModelAllowlist {
   mediaModels?: string[]
 }
 
+export interface ForwardingModelSync extends ForwardingModelSettings {
+  added: number
+  upstreamCount: number
+  mediaNeedsProtocol: number
+}
+
 export interface OwnGroupSettings {
   status: 'active' | 'inactive'
   allowlist?: ModelAllowlist
@@ -151,6 +157,9 @@ export const updateForwardingModelSettings = (connectionId: string, data: ModelA
     method: 'PUT',
     body: JSON.stringify(data),
   })
+
+export const syncForwardingModels = (connectionId: string): Promise<ForwardingModelSync> =>
+  requestJson(`/my-sites/real-connections/${encodeURIComponent(connectionId)}/model-allowlist/sync`, { method: 'POST' })
 
 export const getOwnGroupSettings = (groupId: string): Promise<OwnGroupSettings> =>
   requestJson(`/my-sites/own-groups/${encodeURIComponent(groupId)}`)

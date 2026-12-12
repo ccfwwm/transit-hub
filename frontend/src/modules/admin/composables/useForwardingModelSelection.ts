@@ -1,7 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getForwardingModelSettings, listBindingModels, updateForwardingModelSettings } from '../api/mySites'
-import type { ForwardingModelSettings } from '../api/mySites'
+import { getForwardingModelSettings, listBindingModels, syncForwardingModels, updateForwardingModelSettings } from '../api/mySites'
+import type { ForwardingModelSettings, ForwardingModelSync } from '../api/mySites'
 
 export function useForwardingModelSelection(
   binding: () => { connectionId: string; siteId: string; groupId: string } | undefined,
@@ -12,6 +12,8 @@ export function useForwardingModelSelection(
   const catalog = ref<string[]>([])
   const loading = ref(false)
   const saving = ref(false)
+  const syncing = ref(false)
+  const syncResult = ref<ForwardingModelSync>()
   const error = ref('')
   const warning = ref('')
   const saved = ref(false)
@@ -50,6 +52,8 @@ export function useForwardingModelSelection(
     edits.value = new Map()
     unrestricted.value = false
     saving.value = false
+    syncing.value = false
+    syncResult.value = undefined
     saved.value = false
     error.value = ''
     warning.value = ''
@@ -102,13 +106,14 @@ export function useForwardingModelSelection(
 
   async function save() {
     const scope = binding()
-    if (!scope || !settings.value || !changed.value || saving.value) return
+    if (!scope || !settings.value || !changed.value || saving.value || syncing.value) return
     if (!isMedia.value && restrict.value && !selected.value.length) return
     const request = revision
     const enabled = restrict.value
     saving.value = true
     error.value = ''
     saved.value = false
+    syncResult.value = undefined
     try {
       const result = await updateForwardingModelSettings(scope.connectionId, {
         enabled, models: enabled ? selected.value : [],
@@ -125,8 +130,29 @@ export function useForwardingModelSelection(
     }
   }
 
+  async function sync() {
+    const scope = binding()
+    if (!scope || !settings.value || changed.value || saving.value || syncing.value) return
+    const request = revision
+    syncing.value = true
+    error.value = ''
+    syncResult.value = undefined
+    saved.value = false
+    try {
+      const result = await syncForwardingModels(scope.connectionId)
+      if (request !== revision) return
+      settings.value = result
+      syncResult.value = result
+      warning.value = ''
+    } catch (err) {
+      if (request === revision) error.value = errorMessage(err)
+    } finally {
+      if (request === revision) syncing.value = false
+    }
+  }
+
   return {
-    settings, models, loading, saving, saved, error, warning, isMedia, isSelected, selected, changed, restrict,
-    setSelected, selectAll, invert, addModel, removeRestriction, save, retry: () => reload.value++,
+    settings, models, loading, saving, syncing, syncResult, saved, error, warning, isMedia, isSelected, selected, changed, restrict,
+    setSelected, selectAll, invert, addModel, removeRestriction, save, sync, retry: () => reload.value++,
   }
 }
