@@ -76,6 +76,16 @@ func (s *Service) syncMonitoringBindings(ctx context.Context, uid, aid string, r
 	}
 	s.invalidateAccountCache(uid, aid)
 	s.invalidateGroupCache(uid, aid)
+	if req.APIKey == "" && !s.shadowAutomation && result.HasOAuth {
+		select {
+		case <-ctx.Done():
+			return result, ctx.Err()
+		case synced := <-s.startOAuthPrioritySync(uid, aid):
+			if synced.Err != nil {
+				return result, synced.Err
+			}
+		}
+	}
 	if e = s.RefreshReadModel(ctx, uid, aid); e != nil {
 		return result, e
 	}

@@ -121,6 +121,7 @@ type Service struct {
 	mediaQueueMu     sync.Mutex
 	mediaQueueCond   *sync.Cond
 	accountLoads     singleflight.Group
+	oauthSyncs       singleflight.Group
 	groupLoads       singleflight.Group
 	groupCacheMu     sync.Mutex
 	groupCache       map[string]cachedGroupState
@@ -258,7 +259,9 @@ func (s *Service) summaryInGroup(ctx context.Context, userID, groupID string, li
 		return SummaryResponse{}, err
 	}
 
+	oauthAccounts := openAIOAuthAccounts(accountsByID)
 	response := SummaryResponse{
+		OAuthAccounts:   oauthAccountsInGroup(oauthAccounts, groupID),
 		Channels:        []ChannelStatus{},
 		Groups:          []GroupSummary{},
 		RateRule:        RateRuleView{Rule: rateRule, Summary: rateSummary, Rows: rateRows, PriorityGroups: priorityGroups, LastResult: lastRateResult},
@@ -288,6 +291,13 @@ func (s *Service) summaryInGroup(ctx context.Context, userID, groupID string, li
 				key = g.Name + "|" + g.Platform
 			}
 			groupMap[key] = &GroupSummary{GroupID: g.ID, GroupName: g.Name, Platform: g.Platform}
+		}
+	}
+	for _, account := range oauthAccounts {
+		for _, id := range account.GroupIDs {
+			if group := groupMap[id]; group != nil {
+				group.OAuthCount++
+			}
 		}
 	}
 	for _, conn := range connections {

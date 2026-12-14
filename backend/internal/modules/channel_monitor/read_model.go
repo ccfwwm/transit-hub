@@ -67,6 +67,7 @@ func (r *Repository) publishSnapshot(ctx context.Context, uid, aid string, base 
 	}
 	for _, gid := range groupIDs {
 		view := base
+		view.OAuthAccounts = oauthAccountsInGroup(base.OAuthAccounts, gid)
 		view.Channels = []ChannelStatus{}
 		view.Stats = SummaryStats{}
 		for _, original := range base.Channels {
@@ -294,6 +295,11 @@ func (s *Service) RefreshReadModel(ctx context.Context, uid, aid string) error {
 	}
 	if err = r.publishSnapshot(ctx, uid, aid, base); err != nil {
 		return err
+	}
+	// The next snapshot picks up verified writes. Slow admin requests must
+	// not delay new monitor snapshots or other workspaces.
+	if !s.shadowAutomation && needsOAuthPrioritySync(base.OAuthAccounts) {
+		s.startOAuthPrioritySync(uid, aid)
 	}
 	return s.reconcileMembershipPriority(ctx, uid, aid)
 }

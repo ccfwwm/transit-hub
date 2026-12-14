@@ -68,6 +68,9 @@ func (a PlatformAdapter) ListSub2APIAdminAccounts(session upstream.Session) ([]A
 	statuses := make([]AdminAccountStatus, 0, len(accounts))
 	for _, account := range accounts {
 		statuses = append(statuses, AdminAccountStatus{
+			Platform:       account.Platform,
+			Type:           account.Type,
+			GroupIDs:       account.GroupIDs,
 			ID:             account.ID,
 			Name:           account.Name,
 			Schedulable:    account.Schedulable,

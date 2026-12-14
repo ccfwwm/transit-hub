@@ -32,9 +32,10 @@ type MonitorBindingItem struct {
 	Message       string `json:"message,omitempty"`
 }
 type MonitorBindingResult struct {
-	Items   []MonitorBindingItem `json:"items"`
-	Matched int                  `json:"matched"`
-	Skipped int                  `json:"skipped"`
+	HasOAuth bool                 `json:"-"`
+	Items    []MonitorBindingItem `json:"items"`
+	Matched  int                  `json:"matched"`
+	Skipped  int                  `json:"skipped"`
 }
 
 type monitorBindingWriter interface {
@@ -188,6 +189,17 @@ func (s *Service) syncMonitorBindings(ctx context.Context, uid, aid string, req 
 			continue
 		}
 		item := MonitorBindingItem{AccountID: account.ID, AccountName: account.Name, Status: "skipped"}
+		if account.Platform == "openai" && account.Type == "oauth" && len(account.GroupIDs) > 0 {
+			if !requireCurrent {
+				continue
+			}
+			result.HasOAuth = true
+			item.Status = "matched"
+			item.Message = fmt.Sprintf("OpenAI OAuth · 关联 %d 个自有分组，优先级由账号共享", len(account.GroupIDs))
+			result.Matched++
+			result.Items = append(result.Items, item)
+			continue
+		}
 
 		if upstream.MonitorAPIBase(account.BaseURL) == "" || account.APIKey == "" || strings.Contains(account.APIKey, "*") {
 			item.Message = "无可读取的 API 地址或完整 Key"

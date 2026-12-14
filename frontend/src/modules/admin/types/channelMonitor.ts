@@ -21,6 +21,7 @@ export interface ChannelMonitorStats {
 }
 
 export interface ChannelMonitorGroup {
+  oauthCount?: number
   groupId: string
   groupName: string
   platform: string
@@ -99,6 +100,12 @@ export interface ChannelMonitorChannel {
 }
 
 export interface ChannelMonitorSummary {
+  oauthAccounts?: Array<{
+    id: string
+    groupIds: string[]
+    priority: number | null
+    schedulable: boolean | null
+  }>
   snapshotVersion?: number
   updatedAt?: string
   stale?: boolean

@@ -410,6 +410,10 @@ const statCards = computed(() => [
 const visibleGroups = computed(() => summary.value.groups.filter(group => groupStatusFilter.value === 'all' || (groupStatusFilter.value === 'available' ? group.available > 0 : group.available === 0)))
 const groupOptions = computed(() => [{ id: 'all', name: t('admin.channelMonitor.groups.all') }, ...visibleGroups.value.map(group => ({ id: group.groupId, name: group.groupName }))])
 const selectedGroupID = computed(() => selectedGroup.value === 'all' ? '' : selectedGroup.value)
+const oauthAccounts = computed(() => (summary.value.oauthAccounts ?? []).filter(account =>
+  !selectedGroupID.value || account.groupIds.includes(selectedGroupID.value),
+))
+const groupNames = computed(() => new Map(summary.value.groups.map(group => [group.groupId, group.groupName])))
 const selectedGroupName = computed(() => summary.value.groups.find(group => group.groupId === selectedGroupID.value)?.groupName ?? '')
 const selectedPriorityGroupRule = computed(() => summary.value.rateRule.priorityGroups.find(rule => rule.groupId === selectedGroupID.value) ?? null)
 const selectedGroupSharesAccounts = computed(() => !!selectedGroupID.value && summary.value.channels.some(channel => channel.ownGroupIds.includes(selectedGroupID.value) && channel.ownGroupIds.length > 1))
@@ -1230,6 +1234,21 @@ const dispatchBadge = (channel:ChannelMonitorChannel) => {
       </div>
     </details>
 
+    <details v-if="oauthAccounts.length" class="shrink-0 rounded-md border border-border/50 bg-surface text-xs">
+      <summary class="cursor-pointer px-3 py-2 font-medium">
+        {{ t('admin.channelMonitor.rateRule.oauthAccounts', { count: oauthAccounts.length }) }}
+        <span class="ml-2 font-normal text-muted-foreground">{{ t('admin.channelMonitor.rateRule.oauthPriority') }}</span>
+      </summary>
+      <div class="max-h-48 divide-y divide-border/40 overflow-auto border-t border-border/50">
+        <div v-for="account in oauthAccounts" :key="account.id" class="flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-1.5">
+          <span class="font-mono">#{{ account.id }}</span>
+          <span>{{ t('admin.channelMonitor.rateRule.priority') }} {{ account.priority ?? '—' }}</span>
+          <span v-if="account.schedulable === false" class="text-amber-600">{{ t('admin.channelMonitor.rateRule.oauthPaused') }}</span>
+          <span class="min-w-0 break-words text-muted-foreground">{{ account.groupIds.map(id => groupNames.get(id) || '#' + id).join(' · ') }}</span>
+        </div>
+      </div>
+    </details>
+
     <div class="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] gap-y-2" :class="showGroups ? 'lg:grid-cols-[var(--group-width)_0.625rem_minmax(0,1fr)]' : ''" :style="{ '--group-width': `${groupWidth}px` }">
       <section v-if="showGroups" id="monitor-group-sidebar" class="min-h-0 overflow-hidden rounded-md border border-border/50 bg-surface">
         <div class="flex items-center justify-between border-b border-border/50 px-2 py-1.5">
@@ -1262,6 +1281,7 @@ const dispatchBadge = (channel:ChannelMonitorChannel) => {
                   <span :class="['mt-0.5 inline-flex rounded border px-1 text-[10px] font-medium', groupPlatformBadgeClass(group.platform)]">
                     {{ group.platform || t('admin.channelMonitor.common.unknown') }}
                   </span>
+                  <span v-if="group.oauthCount" class="ml-1 text-[11px] text-muted-foreground">OAuth × {{ group.oauthCount }}</span>
                 </td>
                 <td class="px-1 py-1.5 font-mono text-foreground">{{ group.available }}/{{ group.total }}</td>
                 <td class="px-1 py-1.5 text-xs text-muted-foreground">{{ group.monitorPaused }}/{{ group.dispatchPaused }}</td>

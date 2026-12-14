@@ -264,6 +264,9 @@ export default {
       },
       rateRule: {
         title: 'Rate Dispatch Rule',
+        oauthAccounts: 'OpenAI OAuth accounts ({count})',
+        oauthPriority: 'Default priority 0 across all linked groups. Connected upstreams serve as fallback.',
+        oauthPaused: 'Dispatch paused',
         subtitle: 'Rank the selected group by upstream effective rate, including paused channels. Individually set priorities are preserved until the group ranking is manually applied again. Rate gating has a separate switch.',
         sharedPriority: 'This group shares upstream accounts with other groups. Changing their priority also affects those groups.',
         enabled: 'Enabled',

@@ -137,6 +137,9 @@ type MediaTask struct {
 }
 
 type AdminAccountStatus struct {
+	Platform       string   `json:"-"`
+	Type           string   `json:"-"`
+	GroupIDs       []string `json:"-"`
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Schedulable    *bool    `json:"schedulable"`
@@ -144,7 +147,16 @@ type AdminAccountStatus struct {
 	Priority       *int     `json:"priority"`
 }
 
+// OAuth accounts are managed by Sub2API. Only expose scheduling metadata.
+type OAuthAccount struct {
+	ID          string   `json:"id"`
+	GroupIDs    []string `json:"groupIds"`
+	Priority    *int     `json:"priority"`
+	Schedulable *bool    `json:"schedulable"`
+}
+
 type SummaryResponse struct {
+	OAuthAccounts   []OAuthAccount  `json:"oauthAccounts,omitempty"`
 	SnapshotVersion int64           `json:"snapshotVersion"`
 	UpdatedAt       *time.Time      `json:"updatedAt"`
 	Stale           bool            `json:"stale"`
@@ -167,6 +179,7 @@ type SummaryStats struct {
 }
 
 type GroupSummary struct {
+	OAuthCount     int        `json:"oauthCount,omitempty"`
 	GroupID        string     `json:"groupId"`
 	GroupName      string     `json:"groupName"`
 	Platform       string     `json:"platform"`

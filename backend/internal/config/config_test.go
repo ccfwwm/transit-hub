@@ -23,7 +23,7 @@ func TestSetEnvLinePreservesExistingValuesByDefault(t *testing.T) {
 }
 
 func TestDefaultAppVersionIsReleaseVersion(t *testing.T) {
-	if defaultAppVersion != "2.2.35" {
-		t.Fatalf("expected default app version 2.2.35, got %q", defaultAppVersion)
+	if defaultAppVersion != "2.2.36" {
+		t.Fatalf("expected default app version 2.2.36, got %q", defaultAppVersion)
 	}
 }
