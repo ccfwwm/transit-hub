@@ -57,6 +57,18 @@ func priorityFixture() (*testService, *priorityTestStore) {
 	return s, repo
 }
 
+func TestManualUpstreamPriorityReservesFirstRankForOAuth(t *testing.T) {
+	for _, priority := range []int{0, 1} {
+		s, _ := priorityFixture()
+		if err := s.SetRulePriority(context.Background(), "user-1", "conn-1", priority); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.platform.priorityCalls; len(got) != 1 || got[0].Priority != 2 {
+			t.Fatalf("unexpected upstream priority: %+v", got)
+		}
+	}
+}
+
 func TestPriorityApplyRanksPausedChannelsWithinSelectedGroup(t *testing.T) {
 	s, _ := priorityFixture()
 	result, err := s.ApplyPriorityRule(context.Background(), "user-1", "own-1", "manual-priority")
@@ -66,7 +78,7 @@ func TestPriorityApplyRanksPausedChannelsWithinSelectedGroup(t *testing.T) {
 	if len(s.platform.schedulableCalls) != 0 {
 		t.Fatal("priority apply changed dispatch state")
 	}
-	want := []priorityCall{{AccountID: "456", Priority: 1}, {AccountID: "123", Priority: 2}}
+	want := []priorityCall{{AccountID: "456", Priority: 2}, {AccountID: "123", Priority: 3}}
 	for i, call := range s.platform.priorityCalls {
 		if call != want[i] {
 			t.Fatalf("wrong group ranking: %+v", s.platform.priorityCalls)
@@ -79,11 +91,11 @@ func TestPriorityApplyRanksPausedChannelsWithinSelectedGroup(t *testing.T) {
 	for _, channel := range preview.Channels {
 		switch channel.AdminAccountID {
 		case "123":
-			if channel.RecommendedPriority == nil || *channel.RecommendedPriority != 2 {
+			if channel.RecommendedPriority == nil || *channel.RecommendedPriority != 3 {
 				t.Fatalf("incorrect preview for 123: %+v", channel)
 			}
 		case "456":
-			if channel.RecommendedPriority == nil || *channel.RecommendedPriority != 1 {
+			if channel.RecommendedPriority == nil || *channel.RecommendedPriority != 2 {
 				t.Fatalf("incorrect preview for 456: %+v", channel)
 			}
 		case "789":
@@ -103,7 +115,7 @@ func TestPriorityRateChangeReranksWholeAffectedGroup(t *testing.T) {
 		t.Fatal("unchanged multiplier triggered writes")
 	}
 	s.ApplyPriorityAfterSync(context.Background(), "user-1", "admin-1", "site-1", old, changed)
-	if len(s.platform.priorityCalls) != 2 || s.platform.priorityCalls[0].AccountID != "456" || s.platform.priorityCalls[1].Priority != 2 || len(repo.rateResults) != 1 {
+	if len(s.platform.priorityCalls) != 2 || s.platform.priorityCalls[0].AccountID != "456" || s.platform.priorityCalls[1].Priority != 3 || len(repo.rateResults) != 1 {
 		t.Fatalf("rate-change applied only the changed site or unrelated group: %+v results=%+v", s.platform.priorityCalls, repo.rateResults)
 	}
 	s.platform.priorityCalls = nil
@@ -165,7 +177,7 @@ func TestPriorityPlanClearsStaleRecommendationsAndRanksEqualRates(t *testing.T) 
 	}
 	connections := []my_sites.RealConnection{{ID: "a", OwnGroupIDs: []string{"g"}}, {ID: "b", OwnGroupIDs: []string{"g"}}, {ID: "c", OwnGroupIDs: []string{"g"}}}
 	plan := priorityPlanForGroup(rows, connections, "g")
-	if *plan[0].SuggestedPriority != 1 || *plan[1].SuggestedPriority != 1 || plan[2].SuggestedPriority != nil {
+	if *plan[0].SuggestedPriority != 2 || *plan[1].SuggestedPriority != 2 || plan[2].SuggestedPriority != nil {
 		t.Fatalf("incorrect zero/equal/missing-account ranking: %+v", plan)
 	}
 }

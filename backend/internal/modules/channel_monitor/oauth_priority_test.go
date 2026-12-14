@@ -24,8 +24,8 @@ func TestOAuthPriorityThroughSub2API(t *testing.T) {
 			json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"total": 1, "items": []any{account}}})
 		case "PUT /api/v1/admin/accounts/42":
 			var body map[string]int
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, map[string]int{"priority": 0}) {
-				t.Errorf("expected only priority=0, got %v err=%v", body, err)
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || !reflect.DeepEqual(body, map[string]int{"priority": 1}) {
+				t.Errorf("expected only priority=1, got %v err=%v", body, err)
 			}
 			writes++
 			priority = body["priority"]
@@ -85,7 +85,10 @@ func TestOAuthSummaryKeepsSharedMembershipAndUpstreamRanking(t *testing.T) {
 	if err != nil || !result.Success {
 		t.Fatalf("failed to rank upstreams: %+v err=%v", result, err)
 	}
-	want := []priorityCall{{AccountID: "10", Priority: 0}, {AccountID: "456", Priority: 1}, {AccountID: "123", Priority: 2}}
+	want := []priorityCall{
+		{AccountID: "10", Priority: 1}, {AccountID: "11", Priority: 1}, {AccountID: "15", Priority: 1},
+		{AccountID: "456", Priority: 2}, {AccountID: "123", Priority: 3},
+	}
 	if !reflect.DeepEqual(s.platform.priorityCalls, want) || len(s.platform.schedulableCalls) != 0 {
 		t.Fatalf("unexpected priority or dispatch changes: %+v %+v", s.platform.priorityCalls, s.platform.schedulableCalls)
 	}
@@ -116,13 +119,13 @@ func TestManualOAuthSyncReportsFailureRetriesAndRespectsLivePriority(t *testing.
 		t.Fatal(err)
 	}
 	s.adminAccountsByID(s.state())
-	for _, priority := range []*int{intPtr(7), intPtr(0), nil} {
+	for _, priority := range []*int{intPtr(1), nil} {
 		s.platform.accounts[0].Priority = priority
 		if err := s.syncOAuthPriorities(ctx, "user-1", "admin-1"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(s.platform.priorityCalls) != 1 || s.platform.priorityCalls[0].Priority != 0 {
+	if len(s.platform.priorityCalls) != 1 || s.platform.priorityCalls[0].Priority != 1 {
 		t.Fatalf("duplicate or stale write: %+v", s.platform.priorityCalls)
 	}
 }

@@ -265,7 +265,7 @@ export default {
       rateRule: {
         title: 'Rate Dispatch Rule',
         oauthAccounts: 'OpenAI OAuth accounts ({count})',
-        oauthPriority: 'Default priority 0 across all linked groups. Connected upstreams serve as fallback.',
+        oauthPriority: 'OAuth accounts have priority 1 across all linked groups. Upstream priorities start at 2.',
         oauthPaused: 'Dispatch paused',
         subtitle: 'Rank the selected group by upstream effective rate, including paused channels. Individually set priorities are preserved until the group ranking is manually applied again. Rate gating has a separate switch.',
         sharedPriority: 'This group shares upstream accounts with other groups. Changing their priority also affects those groups.',
@@ -305,7 +305,7 @@ export default {
           autoApplyOnCheck: 'Apply after successful checks',
           autoApplyOnCheckHelp: 'Re-evaluate dispatch when a channel check recovers.',
           updatePriority: 'Write priorities automatically',
-          updatePriorityHelp: 'Allowed channels are prioritized from lowest effective rate upward.',
+          updatePriorityHelp: 'Upstream priorities start at 2, ordered by increasing effective rate.',
           stopWhenMissingRate: 'Pause when rate is missing',
           stopWhenMissingRateHelp: 'Use a conservative pause when upstream or own-group rate cannot be read.'
         }

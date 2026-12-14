@@ -2,6 +2,15 @@ package my_sites
 
 import "testing"
 
+func TestForwardingAccountsStartAtPriorityTwo(t *testing.T) {
+	for _, platform := range []string{"openai", "anthropic", "gemini", "imagevideo", "deepseek"} {
+		payload := buildAccountPayload(platform, "https://api.example.com", "test", []int{3, 33}, "test")
+		if got := payload["priority"]; got != 2 {
+			t.Fatalf("%s forwarding priority = %v, want 2", platform, got)
+		}
+	}
+}
+
 func TestGrokGroupTypeMappings(t *testing.T) {
 	if got := groupTypeToNewAPIChannelType("grok"); got != 48 {
 		t.Fatalf("groupTypeToNewAPIChannelType(grok) = %d, want 48", got)

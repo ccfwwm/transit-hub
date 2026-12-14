@@ -17,9 +17,9 @@ func TestMembershipReranksAfterRemovalAndPreservesManualPriority(t *testing.T) {
 	}
 	s.conns.connections = append(s.conns.connections[:1], s.conns.connections[2:]...)
 	s.platform.priorityCalls = nil
-	s.platform.accounts[0].Priority = intPtr(2)
+	s.platform.accounts[0].Priority = intPtr(3)
 	result, e = s.applyPriorityForGroup(ctx, "user-1", "admin-1", "own-1", "", "membership-change")
-	if e != nil || !result.Success || len(s.platform.priorityCalls) != 1 || s.platform.priorityCalls[0] != (priorityCall{AccountID: "123", Priority: 1}) {
+	if e != nil || !result.Success || len(s.platform.priorityCalls) != 1 || s.platform.priorityCalls[0] != (priorityCall{AccountID: "123", Priority: 2}) {
 		t.Fatalf("deletion did not close ranking gap: %+v %v", s.platform.priorityCalls, e)
 	}
 	rule := repo.mustRule("conn-1")
@@ -53,7 +53,7 @@ func TestSharedAccountPriorityDoesNotOscillateBetweenGroups(t *testing.T) {
 	for _, g := range []string{"a", "b"} {
 		plan := priorityPlanForGroup(rows, conns, g)
 		for _, row := range plan {
-			if row.ConnectionID == "shared" && (row.SuggestedPriority == nil || *row.SuggestedPriority != 2) {
+			if row.ConnectionID == "shared" && (row.SuggestedPriority == nil || *row.SuggestedPriority != 3) {
 				t.Fatalf("shared priority differs in %s: %+v", g, plan)
 			}
 		}

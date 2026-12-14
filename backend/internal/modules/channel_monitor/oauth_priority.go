@@ -12,11 +12,8 @@ import (
 	"transithub/backend/internal/modules/upstream"
 )
 
-const (
-	sub2APIDefaultPriority = 50
-	// Forwarding accounts are ranked from 1 by priorityPlanForGroup.
-	openAIOAuthPriority = 0
-)
+// The first rank is reserved for OpenAI OAuth accounts across all groups.
+const openAIOAuthPriority = 1
 
 func openAIOAuthAccounts(accounts map[string]AdminAccountStatus) []OAuthAccount {
 	var result []OAuthAccount
@@ -56,7 +53,7 @@ func oauthAccountsInGroup(accounts []OAuthAccount, groupID string) []OAuthAccoun
 
 func needsOAuthPrioritySync(accounts []OAuthAccount) bool {
 	for _, account := range accounts {
-		if account.Priority != nil && *account.Priority == sub2APIDefaultPriority {
+		if account.Priority != nil && *account.Priority != openAIOAuthPriority {
 			return true
 		}
 	}
@@ -85,7 +82,7 @@ func (s *Service) syncOAuthPriorities(ctx context.Context, uid, aid string) erro
 	if err != nil || state == nil || state.Session.Platform != upstream.PlatformSub2API {
 		return fmt.Errorf("无法读取 OAuth 账号所属的自有站")
 	}
-	// Recheck live membership and custom ranks before acting on a cached snapshot.
+	// Recheck live membership and priority before acting on a cached snapshot.
 	s.invalidateAccountCache(uid, aid)
 	accounts := s.adminAccountsByID(state)
 	if accounts == nil {
@@ -97,7 +94,7 @@ func (s *Service) syncOAuthPriorities(ctx context.Context, uid, aid string) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if account.Priority == nil || *account.Priority != sub2APIDefaultPriority {
+		if account.Priority == nil || *account.Priority == openAIOAuthPriority {
 			continue
 		}
 		// Priority belongs to the account, so a single write covers all groups.

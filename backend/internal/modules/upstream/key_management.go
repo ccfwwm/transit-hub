@@ -152,6 +152,9 @@ func (s *PlatformService) UpdateForwardingAccountIdentity(ctx context.Context, s
 	return err
 }
 
+// Sub2API reserves priority 1 for direct OAuth accounts in TransitHub.
+const ForwardingPriorityStart = 2
+
 func (s *PlatformService) CloneForwardingAccount(ctx context.Context, session Session, sourceID, name, oldKey, newKey string) (string, error) {
 	record, err := s.exportForwardingAccount(ctx, session, sourceID)
 	if err != nil {
@@ -161,8 +164,8 @@ func (s *PlatformService) CloneForwardingAccount(ctx context.Context, session Se
 	if !SameMonitorKey(PlatformNewAPI, oldKey, key) {
 		return "", fmt.Errorf("转发账号凭据已变化")
 	}
-	body := map[string]any{"name": name, "group_ids": []int{}, "skip_default_group_bind": true}
-	for _, field := range []string{"platform", "type", "credentials", "extra", "concurrency", "priority", "rate_multiplier", "load_factor", "expires_at", "auto_pause_on_expired"} {
+	body := map[string]any{"name": name, "group_ids": []int{}, "skip_default_group_bind": true, "priority": ForwardingPriorityStart}
+	for _, field := range []string{"platform", "type", "credentials", "extra", "concurrency", "rate_multiplier", "load_factor", "expires_at", "auto_pause_on_expired"} {
 		if value := record[field]; value != nil {
 			body[field] = value
 		}

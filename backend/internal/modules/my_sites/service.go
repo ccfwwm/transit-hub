@@ -1474,7 +1474,7 @@ func buildAccountPayload(groupType, baseURL, apiKey string, ownGroupIDs []int, a
 		"name":        accountName,
 		"type":        "apikey",
 		"credentials": credentials,
-		"priority":    1,
+		"priority":    upstream.ForwardingPriorityStart,
 		"group_ids":   ownGroupIDs,
 	}
 

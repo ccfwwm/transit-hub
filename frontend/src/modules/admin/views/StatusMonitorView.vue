@@ -346,7 +346,7 @@ const loadChannels = async (poll=false) => {
       if(requestID!==pageRequestID||history.snapshotVersion!==result.snapshotVersion)return
       summary.value.channels=summary.value.channels.map(ch=>({...ch,recentResults:history.histories[ch.ruleId+'|'+ch.detectionGroupId]||[]}))
     }).catch(()=>{})
-    for (const channel of result.channels) priorityDrafts.value[channel.ruleId] = channel.accountPriority ?? channel.recommendedPriority ?? 0
+    for (const channel of result.channels) priorityDrafts.value[channel.ruleId] = channel.accountPriority ?? channel.recommendedPriority ?? 2
   } catch (error: any) {
     if (!controller.signal.aborted && requestID === pageRequestID) errorKey.value = error?.message ?? 'admin.channelMonitor.errors.request'
   }finally{if(requestID===pageRequestID){channelsLoading.value=false;channelsReading.value=false}}
@@ -877,7 +877,9 @@ const toggleChannelSchedulable = (channel: ChannelMonitorChannel) =>
 const setChannelPriority = (channel: ChannelMonitorChannel) => {
   const priority = Number(priorityDrafts.value[channel.ruleId])
   if (!Number.isFinite(priority)) return
-  return runAction(() => setChannelMonitorRulePriority(channel.ruleId, Math.round(priority), selectedGroupID.value || undefined), { actionKey: channelActionKey(channel, 'priority') })
+  const rank = Math.min(999, Math.max(2, Math.round(priority)))
+  priorityDrafts.value[channel.ruleId] = rank
+  return runAction(() => setChannelMonitorRulePriority(channel.ruleId, rank, selectedGroupID.value || undefined), { actionKey: channelActionKey(channel, 'priority') })
 }
 
 const toggleChannelActiveCheck = async (channel: ChannelMonitorChannel) => {
@@ -1405,7 +1407,7 @@ const dispatchBadge = (channel:ChannelMonitorChannel) => {
                     <input
                       v-model.number="priorityDrafts[channel.ruleId]"
                       type="number"
-                      min="0"
+                      min="2"
                       max="999"
                       class="h-6 w-10 shrink-0 rounded-md border border-border/50 bg-surface px-1 text-xs font-mono text-foreground outline-none focus:border-primary focus:ring-1 focus:ring-primary"
                       :disabled="isChannelBusy(channel) || !channel.supported"

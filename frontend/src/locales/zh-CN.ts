@@ -265,7 +265,7 @@ export default {
       rateRule: {
         title: '倍率调度规则',
         oauthAccounts: 'OpenAI OAuth 账号（{count}）',
-        oauthPriority: '默认优先级 0，跨分组共享。可用账号优先，对接上游候补。',
+        oauthPriority: 'OAuth 账号优先级为 1，跨分组共享。对接上游从 2 开始排序。',
         oauthPaused: '暂停调度',
         subtitle: '优先级按当前所选分组的上游实际倍率从低到高排序，停用渠道也可变更。单独设置的优先级会保留，直到再次手动应用分组排序。倍率门控另由开关控制。',
         sharedPriority: '本分组存在跨分组共用的上游账号：修改其优先级也会影响其他分组。',
@@ -305,7 +305,7 @@ export default {
           autoApplyOnCheck: '检测成功后自动应用',
           autoApplyOnCheckHelp: '每次渠道检测恢复正常后，重新按倍率判断是否开启。',
           updatePriority: '自动写入优先级',
-          updatePriorityHelp: '可调用渠道按上游实际倍率从低到高写入 1、2、3。',
+          updatePriorityHelp: '可调用渠道按上游实际倍率从低到高写入 2、3、4 等优先级。',
           stopWhenMissingRate: '缺少倍率时停用',
           stopWhenMissingRateHelp: '拿不到上游或自有分组倍率时保守停用，避免误调用。'
         }

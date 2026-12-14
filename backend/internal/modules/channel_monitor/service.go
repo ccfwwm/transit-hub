@@ -784,7 +784,7 @@ func (s *Service) setRulePriority(ctx context.Context, userID, ruleID string, pr
 	if groupID != "" && !containsString(conn.OwnGroupIDs, groupID) {
 		return requestError("admin.channelMonitor.errors.notFound")
 	}
-	priority = clampInt(priority, 0, 999)
+	priority = clampInt(priority, upstream.ForwardingPriorityStart, 999)
 	if err := s.platform.UpdateSub2APIAdminAccountPriority(state.Session, conn.AdminAccountID, priority); err != nil {
 		return err
 	}
@@ -1112,9 +1112,12 @@ func (s *Service) restoreManagedRateOverrides(ctx context.Context, userID, admin
 		if monitorRule.PriorityManaged {
 			if monitorRule.LastAppliedPriority == nil || account.Priority == nil || *account.Priority != *monitorRule.LastAppliedPriority {
 				monitorRule.PriorityConflict = true
-			} else if monitorRule.OriginalPriority != nil && *account.Priority != *monitorRule.OriginalPriority {
-				if err := s.platform.UpdateSub2APIAdminAccountPriority(state.Session, conn.AdminAccountID, *monitorRule.OriginalPriority); err != nil {
-					return err
+			} else if monitorRule.OriginalPriority != nil {
+				restore := max(*monitorRule.OriginalPriority, upstream.ForwardingPriorityStart)
+				if *account.Priority != restore {
+					if err := s.platform.UpdateSub2APIAdminAccountPriority(state.Session, conn.AdminAccountID, restore); err != nil {
+						return err
+					}
 				}
 				monitorRule.PriorityManaged = false
 				monitorRule.OriginalPriority = nil
@@ -1443,7 +1446,7 @@ func priorityPlanForGroup(rows []RatePlanRow, connections []my_sites.RealConnect
 		}
 		return left.AdminAccountID < right.AdminAccountID
 	})
-	priority := 0
+	priority := upstream.ForwardingPriorityStart - 1
 	var lastRate *float64
 	for i := range selected {
 		if !valid(selected[i]) {
@@ -2415,7 +2418,7 @@ func assignRecommendedPriorities(rows []RatePlanRow) {
 		}
 		return left.AdminAccountName < right.AdminAccountName
 	})
-	priority := 0
+	priority := upstream.ForwardingPriorityStart - 1
 	var lastRate *float64
 	for i := range rows {
 		if rows[i].RateGateStatus != RateGateAllowed || rows[i].UpstreamEffectiveMultiplier == nil {
