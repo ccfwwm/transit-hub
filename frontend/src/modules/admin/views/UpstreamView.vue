@@ -117,7 +117,7 @@ const useExistingKey = ref(false)
 const selectedKeyId = ref('')
 const confirmKeyGroup = ref(false)
 const groupActionOwnGroupIds = ref<string[]>([])
-const { pendingKey, pastedKey, pendingInput, capturePendingKey } = usePendingConnectionKey()
+const { pendingKey, pastedKey, pendingInput, bindingKeyInput, capturePendingKey } = usePendingConnectionKey()
 watch(selectedKeyId, () => capturePendingKey())
 watch(useExistingKey, existing => {
   capturePendingKey()
@@ -574,6 +574,11 @@ const canCreateGroupBinding = computed(() => !actionConnection.value && !!adminP
   && (!pendingKey.value || !!pendingInput.value?.key)
   && groupActionOwnGroupIds.value.every(id => unusedOwnGroups.value.some(group => group.id === id))
   && (adminPlatform.value === 'newapi' ? groupChannelType.value > 0 : !!groupActionType.value))
+function onAccountReused(updated: RealConnection) {
+  realConnections.value = realConnections.value.map(row => row.id === updated.id ? updated : row)
+  chooseGroupConnection(updated.id)
+}
+
 const chooseGroupConnection = (id: string) => {
   capturePendingKey()
   useExistingKey.value = false
@@ -644,7 +649,7 @@ const submitGroupAction = async () => {
       groupType: groupActionType.value,
       channelType: adminPlatform.value === 'newapi' ? groupChannelType.value : undefined,
       ownGroupIds: groupActionOwnGroupIds.value,
-      pendingKey: pendingInput.value,
+      pendingKey: bindingKeyInput(selectedKeyId.value, groupActionOwnGroupIds.value),
       testModelId: groupActionTestModel.value,
       allowWhenUpstreamRateGteOwn: groupActionAllowHigherRate.value,
     }
@@ -1448,7 +1453,7 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <div v-if="groupActionError" class="mt-4 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">{{ groupActionError }}</div>
-          <GroupBindingList class="mt-4" :connections="chosenGroupConnections" :own-groups="ownGroups" :selected-id="groupActionConnectionID" :can-add="adminPlatform === 'sub2api'" :disabled="isGroupActionLoading || groupOptionsLoading" @select="chooseGroupConnection" />
+          <GroupBindingList class="mt-4" :connections="chosenGroupConnections" :own-groups="ownGroups" :selected-id="groupActionConnectionID" :can-add="adminPlatform === 'sub2api'" :disabled="isGroupActionLoading || groupOptionsLoading" @select="chooseGroupConnection" @reused="onAccountReused" />
           <div class="mt-4 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
           <div class="min-w-0">
           <GroupAPIAddress v-if="groupActionSite && groupActionGroup" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :account-api-url="actionConnection?.upstreamApiUrl" />
@@ -1490,6 +1495,7 @@ onBeforeUnmount(() => {
               </div>
               <BindingKeyPicker v-if="useExistingKey" v-model="selectedKeyId" v-model:confirmed="confirmKeyGroup" class="mt-3"
                 :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :disabled="isGroupActionLoading" />
+              <PendingConnectionKeyField v-if="useExistingKey && selectedKeyId" v-model="pastedKey" :pending="pendingKey" :disabled="isGroupActionLoading" class="mt-3" />
             </template>
             <label v-if="groupActionSite && groupActionGroup && adminPlatform !== 'newapi' && needsUpstreamTypeChoice" class="mt-4 block text-sm">
               {{ t('admin.groupRates.connect.groupTypeLabel') }}
@@ -1527,7 +1533,7 @@ onBeforeUnmount(() => {
                 <input v-else v-model="groupActionOwnGroupIds" type="checkbox" :value="ownGroup.id" :disabled="isGroupActionLoading || groupOptionsLoading" class="h-4 w-4 accent-primary" />
               </label>
             </div>
-            <PendingConnectionKeyField v-if="pendingKey" v-model="pastedKey" :pending="pendingKey" :disabled="isGroupActionLoading" class="mt-4" />
+            <PendingConnectionKeyField v-if="pendingKey && !useExistingKey" v-model="pastedKey" :pending="pendingKey" :disabled="isGroupActionLoading" class="mt-4" />
             <div class="mt-5 flex justify-end gap-2">
               <Button variant="secondary" :disabled="isGroupActionLoading" @click="closeGroupAction">{{ t('admin.groupRates.actions.cancel') }}</Button>
               <Button :disabled="isGroupActionLoading || !canCreateGroupBinding" @click="submitGroupAction">

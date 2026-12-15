@@ -148,6 +148,7 @@ type RealDisconnectRequest struct {
 }
 
 type UpdateRealConnectionGroupsRequest struct {
+	ReuseAccount                bool     `json:"reuseAccount,omitempty"`
 	AllowWhenUpstreamRateGteOwn *bool    `json:"allowWhenUpstreamRateGteOwn,omitempty"`
 	TestModelID                 *string  `json:"testModelId,omitempty"`
 	ConnectionID                string   `json:"connectionId"`

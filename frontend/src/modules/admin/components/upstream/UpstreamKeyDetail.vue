@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import ModelTestDialog from '../ModelTestDialog.vue'
 import { operationJSON } from '../../api/operations'
 import { keyJobMessage, previewKeyRotation, rotateKeys } from '../../api/keyRotation'
+import ReuseForwardingAccount from '../ReuseForwardingAccount.vue'
 import PendingConnectionKeyField from '../PendingConnectionKeyField.vue'
 import { usePendingConnectionKey } from '../../composables/usePendingConnectionKey'
 import { realBind, realConnect, realDisconnect } from '../../api/mySites'
@@ -36,8 +37,8 @@ const rotationSubmitted = ref(false)
 const connect = ref(false)
 const selectedGroups = ref<string[]>([])
 const useCurrentKey = ref(!props.entry?.bindings.length)
-const { pendingKey, pastedKey, pendingInput, capturePendingKey } = usePendingConnectionKey()
-watch([useCurrentKey, connect], () => {
+const { pendingKey, pastedKey, pendingInput, bindingKeyInput, capturePendingKey } = usePendingConnectionKey()
+watch([useCurrentKey, connect, siteID, () => props.entry?.id], () => {
   capturePendingKey()
   selectedGroups.value = []
 })
@@ -143,7 +144,7 @@ const bind = () => action(async () => {
   if (!props.entry || !selectedGroups.value.length) return
   const input = {
     upstreamSiteId: siteID.value, upstreamGroupId: props.entry.groupId, upstreamGroupName: currentGroup.value?.name || props.entry.groupName,
-    groupType: currentGroup.value?.platform || type.value, ownGroupIds: selectedGroups.value, pendingKey: pendingInput.value,
+    groupType: currentGroup.value?.platform || type.value, ownGroupIds: selectedGroups.value, pendingKey: bindingKeyInput(useCurrentKey.value ? props.entry.id : '', selectedGroups.value),
   }
   try {
     if (useCurrentKey.value) await realBind({ ...input, upstreamKeyId: props.entry.id })
@@ -251,7 +252,9 @@ const maxUsage = computed(() => Math.max(1, ...(usage.value?.trend.map(point => 
           </div>
           <div v-for="item in entry.bindings" :key="item.id" class="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
             <div class="break-all"><p class="font-medium">{{ item.account }}</p><p class="text-sm text-muted-foreground">{{ item.groups.join(' / ') }}</p></div>
-            <div class="flex flex-wrap gap-2"><Button v-if="item.update" variant="secondary" @click="emit('migrate', siteID, item.id)">命名与拆分</Button><Button v-if="confirmAction === item.id" variant="destructive" :disabled="busy" @click="remove(item.id)">确认移除账号和 Key</Button><Button v-else variant="secondary" :disabled="busy" @click="confirmAction = item.id">解除对接</Button></div>
+            <div class="flex flex-wrap gap-2">
+              <ReuseForwardingAccount v-if="item.account" :connection-id="item.id" :disabled="busy" fixed @reused="emit('changed'); emit('close')" />
+              <Button v-if="item.update" variant="secondary" @click="emit('migrate', siteID, item.id)">命名与拆分</Button><Button v-if="confirmAction === item.id" variant="destructive" :disabled="busy" @click="remove(item.id)">确认移除账号和 Key</Button><Button v-else variant="secondary" :disabled="busy" @click="confirmAction = item.id">解除对接</Button></div>
           </div>
           <div class="flex flex-wrap gap-2"><Button :disabled="busy || !entry.groupId" variant="secondary" @click="connect = !connect">对接该上游分组</Button>
             <template v-if="!bound"><Button v-if="confirmAction === 'delete'" variant="destructive" :disabled="busy" @click="remove()">确认删除独立 Key</Button><Button v-else variant="secondary" @click="confirmAction = 'delete'">删除 Key</Button></template>
@@ -269,7 +272,7 @@ const maxUsage = computed(() => Math.max(1, ...(usage.value?.trend.map(point => 
                 {{ item.name }}
               </label>
             </div>
-            <PendingConnectionKeyField v-if="pendingKey" v-model="pastedKey" :pending="pendingKey" :disabled="busy" />
+            <PendingConnectionKeyField v-if="pendingKey || useCurrentKey" v-model="pastedKey" :pending="pendingKey" :disabled="busy" />
             <label v-if="!currentGroup?.platform">转发平台<input v-model="type" /></label>
             <Button :disabled="busy || !selectedGroups.length || (!!pendingKey && !pendingInput?.key)" @click="bind">{{ useCurrentKey ? '使用当前 Key 对接' : '创建独立对接' }}</Button>
           </div>

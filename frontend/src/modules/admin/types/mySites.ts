@@ -181,6 +181,7 @@ export interface RealDisconnectRequest {
 }
 
 export interface UpdateRealConnectionGroupsRequest {
+  reuseAccount?: boolean
   allowWhenUpstreamRateGteOwn?: boolean
   testModelId?: string
   connectionId: string

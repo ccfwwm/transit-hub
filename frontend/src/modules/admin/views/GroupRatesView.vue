@@ -55,7 +55,7 @@ const editingConnectionId = ref('')
 const editTypeValue = ref('')
 const connectOwnGroups = ref<string[]>([])
 const connectMode = ref<'real' | 'bind'>('real')
-const { pendingKey, pastedKey, pendingInput, capturePendingKey } = usePendingConnectionKey()
+const { pendingKey, pastedKey, pendingInput, bindingKeyInput, capturePendingKey } = usePendingConnectionKey()
 watch(connectOwnGroups, groups => {
   if (pendingKey.value && !groups.includes(pendingKey.value.ownGroupId)) capturePendingKey()
 }, { deep: true })
@@ -366,6 +366,12 @@ const openConnector = async (rate: GroupRate, editExisting = false) => {
   }
 }
 
+function onAccountReused(updated: RealConnection) {
+  realConnectionsData.value = realConnectionsData.value.map(row => row.id === updated.id ? updated : row)
+  chooseConnection(updated.id)
+  void loadRates()
+}
+
 const chooseConnection = (id: string) => {
   capturePendingKey()
   editingConnectionId.value = id
@@ -457,7 +463,7 @@ const submitRealConnect = async () => {
     upstreamGroupName: connectingRate.value.groupName,
     groupType: selectedGroupType.value,
     channelType: selectedChannelType.value || undefined,
-    pendingKey: pendingInput.value,
+    pendingKey: bindingKeyInput(selectedKeyId.value, connectOwnGroups.value),
     testModelId: connectTestModel.value, allowWhenUpstreamRateGteOwn: connectAllowHigherRate.value, ownGroupIds: connectOwnGroups.value,
   }
   try {
@@ -886,7 +892,7 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
 
         <form class="flex min-h-0 flex-1 flex-col" @submit.prevent="submitConnector">
           <div class="min-h-0 overflow-y-auto p-6" data-binding-scroll>
-            <GroupBindingList class="mb-5" :connections="connectingConnections" :own-groups="ownGroups" :selected-id="editingConnectionId" :can-add="adminPlatform === 'sub2api'" :disabled="isActionLoading" @select="chooseConnection" />
+            <GroupBindingList class="mb-5" :connections="connectingConnections" :own-groups="ownGroups" :selected-id="editingConnectionId" :can-add="adminPlatform === 'sub2api'" :disabled="isActionLoading" @select="chooseConnection" @reused="onAccountReused" />
             <div class="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
               <div class="min-w-0 space-y-4">
           <GroupAPIAddress :site-id="connectingRate.siteId" :group-id="connectingRate.groupId" :account-api-url="editingConnection?.upstreamApiUrl" />
@@ -958,11 +964,12 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
 
           <BindingKeyPicker v-if="connectMode === 'bind'" v-model="selectedKeyId" v-model:confirmed="confirmKeyGroup"
             :site-id="connectingRate.siteId" :group-id="connectingRate.groupId || ''" :disabled="isActionLoading" />
+          <PendingConnectionKeyField v-if="connectMode === 'bind' && selectedKeyId && !isAdminNewAPI" v-model="pastedKey" :pending="pendingKey" :disabled="isActionLoading" />
 
           <div v-if="!editingConnectionGroups || isAdminNewAPI" class="space-y-2">
             <span class="text-sm font-medium text-foreground">{{ t('admin.groupRates.connect.ownGroupLabel') }}</span>
             <p v-if="adminPlatform === 'sub2api'" class="text-xs text-muted-foreground">
-              {{ connectMode === 'real' ? '每个选中的分组会创建独立的上游 Key 和 Sub2API 转发账号。' : '一个已有 Key 可关联一个自有分组。' }}
+              {{ connectMode === 'real' ? '每个选中的分组会创建独立的上游 Key 和 Sub2API 转发账号。' : '选择一个自有分组创建转发账号。创建后可复用该账号追加分组。' }}
             </p>
             <p v-if="hasCrossPlatformSelection" class="text-xs text-muted-foreground">{{ t('admin.modelSettings.crossPlatform') }}</p>
             <input v-model="connectGroupSearch" aria-label="搜索对接分组" placeholder="搜索分组" class="h-9 w-full rounded-lg border border-border/50 bg-surface px-3 text-sm" />
@@ -996,7 +1003,7 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
             <AlertCircle class="mt-0.5 h-4 w-4 shrink-0" />
             <span>{{ realConnectError }}</span>
           </div>
-          <PendingConnectionKeyField v-if="pendingKey" v-model="pastedKey" :pending="pendingKey" :disabled="isActionLoading" />
+          <PendingConnectionKeyField v-if="pendingKey && connectMode !== 'bind'" v-model="pastedKey" :pending="pendingKey" :disabled="isActionLoading" />
 
               </div>
               <div class="min-w-0 border-t border-border/50 pt-4 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0"><GroupModelStatus inline upstream-only summary selectable :site-id="connectingRate.siteId" :group-id="connectingRate.groupId" :group-name="connectingRate.groupName" :multiplier="connectingRate.currentMultiplier" :rule-id="editingConnection?.id" :model-id="connectTestModel" :allowlist-connection-id="adminPlatform === 'sub2api' && editingConnection?.adminAccountId ? editingConnection.id : undefined" :allowlist-disabled="isActionLoading" @select-model="connectTestModel = $event" /></div>

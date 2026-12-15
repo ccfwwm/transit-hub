@@ -11,10 +11,17 @@ export function usePendingConnectionKey() {
     key: pastedKey.value.trim(),
   })
 
+  function bindingKeyInput(tokenId: string, groups: string[]) {
+    if (pendingInput.value) return pendingInput.value
+    const key = pastedKey.value.trim()
+    const ownGroupId = groups[0]
+    if (tokenId && key && ownGroupId && groups.length === 1) return { tokenId, ownGroupId, key }
+  }
+
   function capturePendingKey(error?: unknown) {
     pendingKey.value = error instanceof PendingConnectionKeyError ? error.pendingKey : undefined
     pastedKey.value = ''
   }
 
-  return { pendingKey, pastedKey, pendingInput, capturePendingKey }
+  return { pendingKey, pastedKey, pendingInput, bindingKeyInput, capturePendingKey }
 }

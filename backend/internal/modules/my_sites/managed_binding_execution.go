@@ -361,6 +361,11 @@ func (m *KeyManagement) setManagedAccountGroups(ctx context.Context, session ups
 	if err != nil {
 		return err
 	}
+	return m.writeManagedAccountGroups(ctx, session, detail, want)
+}
+
+func (m *KeyManagement) writeManagedAccountGroups(ctx context.Context, session upstream.Session, detail upstream.Sub2APIAdminAccountStatus, want []string) error {
+	id := detail.ID
 	if slices.Equal(bindingGroupIDs(detail.GroupIDs), bindingGroupIDs(want)) {
 		return nil
 	}
@@ -430,35 +435,50 @@ func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Sit
 }
 
 func (m *KeyManagement) bindingSecret(ctx context.Context, site *upstream.Site, id, name string, record map[string]any, supplied *PendingKeyInput) (string, error) {
-	secret, err := m.platform.KeySecret(ctx, *site.Session, id, record)
+	pending := &pendingKeyError{Message: upstream.ErrorTokenWebLoginRequired, TokenID: id, TokenName: name}
 	var requestErr *upstream.RequestError
-	maskedSub2 := site.Platform == upstream.PlatformSub2API && err != nil &&
-		(strings.Contains(keyString(record["key_masked"]), "*") || strings.Contains(keyString(record["key"]), "*"))
-	restrictedToken := site.Platform == upstream.PlatformNewAPI && errors.As(err, &requestErr) &&
-		(requestErr.MessageKey == upstream.ErrorTokenWebLoginRequired || requestErr.HTTPStatus == 403 || requestErr.HTTPStatus == 404 || requestErr.MessageKey == upstream.ErrorInvalidResponse)
-	if maskedSub2 || restrictedToken {
-		pending := &pendingKeyError{Message: upstream.ErrorTokenWebLoginRequired, TokenID: id, TokenName: name}
-		if supplied == nil {
+	if supplied == nil {
+		secret, err := m.platform.KeySecret(ctx, *site.Session, id, record)
+		if err == nil {
+			return secret, nil
+		}
+		maskedSub2 := site.Platform == upstream.PlatformSub2API &&
+			(strings.Contains(keyString(record["key_masked"]), "*") || strings.Contains(keyString(record["key"]), "*"))
+		restrictedToken := site.Platform == upstream.PlatformNewAPI && errors.As(err, &requestErr) &&
+			(requestErr.MessageKey == upstream.ErrorTokenWebLoginRequired || requestErr.HTTPStatus == 403 || requestErr.HTTPStatus == 404 || requestErr.MessageKey == upstream.ErrorInvalidResponse)
+		if maskedSub2 || restrictedToken {
 			return "", pending
 		}
-		pending.Message = ErrorPastedKeyMismatch
-		if supplied.TokenID != id {
+		return "", requestError("无法读取完整 Key，请检查上游的查看权限及登录状态")
+	}
+
+	// A pasted Key must match the selected record. Skip the reveal endpoint,
+	// which may require interactive login even for a valid management session.
+	pending.Message = ErrorPastedKeyMismatch
+	if supplied.TokenID != id {
+		return "", pending
+	}
+	if key := keyString(record["key"]); key != "" && !strings.Contains(key, "*") {
+		if !upstream.SameMonitorKey(site.Platform, key, supplied.Key) {
 			return "", pending
 		}
-		if maskedSub2 {
-			secret, err = m.platform.VerifySub2APIPastedKey(ctx, *site.Session, record, supplied.Key)
-		} else {
-			secret, err = m.platform.VerifyNewAPIPastedKey(ctx, *site.Session, record, supplied.Key)
-		}
-		if err != nil {
-			if !errors.As(err, &requestErr) || requestErr.MessageKey != upstream.ErrorAuth {
-				pending.Message = ErrorPastedKeyUnverified
-			}
-			return "", pending
-		}
+		return key, nil
+	}
+	var secret string
+	var err error
+	switch site.Platform {
+	case upstream.PlatformSub2API:
+		secret, err = m.platform.VerifySub2APIPastedKey(ctx, *site.Session, record, supplied.Key)
+	case upstream.PlatformNewAPI:
+		secret, err = m.platform.VerifyNewAPIPastedKey(ctx, *site.Session, record, supplied.Key)
+	default:
+		return "", requestError(ErrorRequest)
 	}
 	if err != nil {
-		return "", requestError("无法读取完整 Key，请检查上游的查看权限及登录状态")
+		if !errors.As(err, &requestErr) || requestErr.MessageKey != upstream.ErrorAuth {
+			pending.Message = ErrorPastedKeyUnverified
+		}
+		return "", pending
 	}
 	return secret, nil
 }

@@ -104,15 +104,19 @@ func forwardingAccountPlatform(upstreamType, ownType string) string {
 	}
 }
 
+func managedConnectionID(uid, aid, siteID, upstreamGroup, group string) string {
+	hash := sha256.Sum256([]byte(uid + "\x00" + aid + "\x00" + siteID + "\x00" + upstreamGroup + "\x00" + group))
+	return fmt.Sprintf("mk-%x", hash[:16])
+}
+
 func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, state *State, site *upstream.Site, req RealConnectRequest, upstreamType, groupName string, ownGroup upstream.AdminGroupInfo, slug string, rate *float64, existing []RealConnection) (RealConnection, error) {
 	aid := state.AdminAccountID
 	group, label := ownGroup.ID, ownGroup.Name
-	hash := sha256.Sum256([]byte(uid + "\x00" + aid + "\x00" + site.ID + "\x00" + req.UpstreamGroupID + "\x00" + group))
-	id := fmt.Sprintf("mk-%x", hash[:16])
+	id := managedConnectionID(uid, aid, site.ID, req.UpstreamGroupID, group)
 	for _, c := range existing {
 		if req.selectedKeyID != "" && c.UpstreamSiteID == site.ID && c.UpstreamKeyID == req.selectedKeyID &&
 			(c.UpstreamGroupID != req.UpstreamGroupID || !slices.Contains(c.OwnGroupIDs, group)) {
-			return RealConnection{}, requestError("此 Key 已关联，请选择未关联的 Key")
+			return RealConnection{}, requestError("此 Key 已关联，请选择“复用已有转发账号”或更换 Key")
 		}
 		if c.UpstreamSiteID != site.ID || c.UpstreamGroupID != req.UpstreamGroupID || !slices.Contains(c.OwnGroupIDs, group) {
 			continue

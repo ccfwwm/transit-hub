@@ -57,7 +57,10 @@ func (m *KeyManagement) bindSelected(ctx context.Context, uid string, state *Sta
 	}
 	groups := uniqueStrings(req.OwnGroupIDs)
 	if len(groups) != 1 {
-		return RealConnectResponse{}, requestError("一个已有 Key 只能关联一个自有分组")
+		return RealConnectResponse{}, requestError("使用已有 Key 创建账号时请选择一个自有分组，创建后可复用账号添加分组")
+	}
+	if req.PendingKey != nil && (req.PendingKey.TokenID != keyID || req.PendingKey.OwnGroupID != groups[0] || strings.TrimSpace(req.PendingKey.Key) == "") {
+		return RealConnectResponse{}, requestError("填写的 Key 与当前选择不一致，请重新填写")
 	}
 	for _, group := range site.Metrics.Groups {
 		if group.ID != req.UpstreamGroupID {
@@ -92,6 +95,17 @@ func (m *KeyManagement) selectedKey(ctx context.Context, site *upstream.Site, re
 		return "", requestError("此 Key 正在用于其他对接，请选择另一把 Key")
 	}
 	record, _, err := m.platform.ReadSecurityKey(ctx, *site.Session, req.selectedKeyID)
+	if err != nil && supplied != nil {
+		// Some providers only expose the masked record in the authenticated list.
+		if rows, listErr := m.platform.SecurityKeys(ctx, *site.Session); listErr == nil {
+			for _, row := range rows {
+				if upstream.SecurityKeyID(row) == req.selectedKeyID {
+					record, err = row, nil
+					break
+				}
+			}
+		}
+	}
 	if err != nil {
 		return "", requestError("无法回读所选 Key，请刷新列表并检查上游登录状态")
 	}

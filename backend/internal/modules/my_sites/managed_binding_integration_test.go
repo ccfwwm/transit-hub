@@ -73,7 +73,7 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			failSwitch := true
 			const restrictedKey = "abcd123456789012wxyz"
 			restrictKeyReveal := false
-			usageCalls := 0
+			usageCalls, revealCalls, reuseWrites := 0, 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				path := r.URL.Path
@@ -104,6 +104,11 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 						map[string]any{"id": 12, "name": "Stable"},
 						map[string]any{"id": 13, "name": "Existing"},
 						map[string]any{"id": 14, "name": "Other"},
+						map[string]any{"id": 15, "name": "Remote", "platform": "openai"},
+						map[string]any{"id": 16, "name": "Shared", "platform": "openai"},
+						map[string]any{"id": 17, "name": "Disabled", "status": "inactive"},
+						map[string]any{"id": 18, "name": "OtherPlatform", "platform": "anthropic"},
+						map[string]any{"id": 19, "name": "Shared2", "platform": "composite"},
 					})
 				case path == "/api/v1/keys" || path == "/api/token/":
 					switch r.Method {
@@ -128,7 +133,10 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 						}
 						send(keyRecords[id])
 					}
+				case path == "/api/token/91":
+					http.Error(w, "detail unavailable", http.StatusForbidden)
 				case restrictKeyReveal && path == "/api/token/17/key":
+					revealCalls++
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(`{"success":false,"message":"系统访问令牌不能读取密钥，请在网页登录后查看"}`))
 				case restrictKeyReveal && path == "/api/usage/token/":
@@ -140,7 +148,11 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 					if r.Header.Get("New-Api-User") != "" || r.Header.Get("Cookie") != "" {
 						t.Error("token usage must authenticate using the supplied Key alone")
 					}
-					send(map[string]any{"object": "token_usage", "name": keyRecords["17"]["name"]})
+					name := keyRecords["17"]["name"]
+					if keyRecords["91"] != nil {
+						name = keyRecords["91"]["name"]
+					}
+					send(map[string]any{"object": "token_usage", "name": name})
 				case strings.HasPrefix(path, "/api/v1/keys/") || strings.HasPrefix(path, "/api/token/"):
 					id := strings.Split(strings.TrimPrefix(strings.TrimPrefix(path, "/api/v1/keys/"), "/api/token/"), "/")[0]
 					record := keyRecords[id]
@@ -174,6 +186,12 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 						return
 					}
 					body := read()
+					if id == "5" {
+						reuseWrites++
+						if len(body) != 1 || body["group_ids"] == nil {
+							t.Error("reuse changed fields other than group_ids")
+						}
+					}
 					if id == "1" && body["group_ids"] != nil && failSwitch {
 						failSwitch = false
 						http.Error(w, "temporary failure", 503)
@@ -281,6 +299,11 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			}
 			bind := RealBindRequest{UpstreamSiteID: site.ID, UpstreamKeyID: "89", UpstreamGroupID: "3", OwnGroupIDs: []string{"13"}, GroupType: "openai"}
 			original, _ := json.Marshal(manual)
+			bind.PendingKey = &PendingKeyInput{TokenID: "89", OwnGroupID: "13", Key: "wrong-fixture-value"}
+			if _, err = svc.RealBind(ctx, "user", bind); err == nil || accountCreates != 3 {
+				t.Fatal("supplied Key mismatch was ignored")
+			}
+			bind.PendingKey = nil
 			linked, err := svc.RealBind(ctx, "user", bind)
 			if err != nil {
 				t.Fatal(err)
@@ -289,6 +312,49 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			after, _ := json.Marshal(manual)
 			if err != nil || linked.Connection.ID != repeated.Connection.ID || linked.Connection.AdminAccountID == "" || linked.Connection.UpstreamKeyID != "89" || linked.Connection.UpstreamKey != manual["key"] || accountCreates != 4 || keyCreates != 3 || string(original) != string(after) {
 				t.Fatalf("existing Key provisioning failed: %v", err)
+			}
+			// The remote operator has added group 15 and paused the account.
+			account := accounts[linked.Connection.AdminAccountID]
+			account["group_ids"] = []any{float64(13), float64(15)}
+			account["schedulable"] = false
+			settings := UpdateRealConnectionGroupsRequest{ConnectionID: linked.Connection.ID, OwnGroupIDs: []string{"13"}}
+			if _, err := svc.UpdateRealConnectionGroups(ctx, "user", settings); err != nil || reuseWrites != 0 {
+				t.Fatalf("settings save replaced remote membership: %v", err)
+			}
+			reuse := UpdateRealConnectionGroupsRequest{ReuseAccount: true, ConnectionID: linked.Connection.ID}
+			for _, group := range []string{"8", "17", "18", "999"} {
+				reuse.OwnGroupIDs = []string{group}
+				if _, err := svc.UpdateRealConnectionGroups(ctx, "user", reuse); err == nil || reuseWrites != 0 {
+					t.Fatalf("accepted conflicting or unavailable group %s", group)
+				}
+			}
+			operation := managedConnectionID("user", "workspace", site.ID, "3", "16")
+			if _, _, _, err = manager.progress(ctx, "user", "workspace", operation, site.ID, "16"); err != nil {
+				t.Fatal(err)
+			}
+			if err = manager.saveProgress(ctx, "user", "workspace", operation, "16", "99", "", "selected"); err != nil {
+				t.Fatal(err)
+			}
+			reuse.OwnGroupIDs = []string{"16", "19", "16"}
+			if _, err := svc.UpdateRealConnectionGroups(ctx, "user", reuse); err == nil || reuseWrites != 0 {
+				t.Fatal("overwrote a pending account creation")
+			}
+			if err = manager.saveProgress(ctx, "user", "workspace", operation, "16", "99", "", "creating"); err != nil {
+				t.Fatal(err)
+			}
+			for attempt := 0; attempt < 2; attempt++ {
+				result, err := svc.UpdateRealConnectionGroups(ctx, "user", reuse)
+				if err != nil || result.AdminAccountID != linked.Connection.AdminAccountID || !slices.Equal(result.OwnGroupIDs, []string{"13", "15", "16", "19"}) {
+					t.Fatalf("failed to merge memberships: groups=%v err=%v", result.OwnGroupIDs, err)
+				}
+			}
+			var reserved bool
+			if err = db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM managed_binding_progress WHERE operation_id IN ($1,$2))", operation, linked.Connection.ID).Scan(&reserved); err != nil || reserved {
+				t.Fatalf("stale creation or reservation left after reuse: %v", err)
+			}
+			if reuseWrites != 1 || account["schedulable"] != false || accountCreates != 4 || keyCreates != 3 ||
+				!slices.Equal(account["group_ids"].([]any), []any{float64(13), float64(15), float64(16), float64(19)}) {
+				t.Fatal("reuse changed account settings, dropped groups or duplicated resources")
 			}
 			bind.OwnGroupIDs = []string{"14"}
 			if _, err = svc.RealBind(ctx, "user", bind); err == nil {
@@ -331,8 +397,14 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			}
 			req.PendingKey.Key = "sk-" + restrictedKey
 			resumed, err := manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
-			if err != nil || resumed.Connection.UpstreamKeyID != "17" || resumed.Connection.UpstreamKey != req.PendingKey.Key || keyCreates != 4 || accountCreates != 5 {
+			if revealCalls != 1 || err != nil || resumed.Connection.UpstreamKeyID != "17" || resumed.Connection.UpstreamKey != req.PendingKey.Key || keyCreates != 4 || accountCreates != 5 {
 				t.Fatalf("resume should provision only the missing account: keys=%d accounts=%d err=%v", keyCreates, accountCreates, err)
+			}
+			keyRecords["91"] = map[string]any{"id": 91, "group": "3", "key": "abcd********wxyz", "status": 1, "name": "only-in-list"}
+			bind.UpstreamKeyID = "91"
+			bind.PendingKey = &PendingKeyInput{OwnGroupID: "14", TokenID: "91", Key: "sk-" + restrictedKey}
+			if _, err = svc.RealBind(ctx, "user", bind); err != nil || accountCreates != 6 || keyCreates != 4 || revealCalls != 1 || usageCalls != 3 {
+				t.Fatalf("direct paste with list-only metadata failed: %v", err)
 			}
 		})
 	}

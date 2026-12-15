@@ -921,6 +921,13 @@ func (s *Service) UpdateRealConnectionGroups(ctx context.Context, userID string,
 	if err != nil {
 		return RealConnection{}, err
 	}
+	if req.ReuseAccount {
+		if s.keyManagement == nil || state.Session.Platform != upstream.PlatformSub2API || len(groupIDs) == 0 || len(groupIDs) > 30 ||
+			req.TestModelID != nil || req.AllowWhenUpstreamRateGteOwn != nil {
+			return RealConnection{}, requestError(ErrorRequest)
+		}
+		return s.keyManagement.reuseManagedAccount(ctx, state.Session, *conn, groupIDs)
+	}
 	adminGroups, err := s.platformService.FetchAdminAllGroups(state.Session)
 	if err != nil {
 		return RealConnection{}, err
@@ -948,8 +955,13 @@ func (s *Service) UpdateRealConnectionGroups(ctx context.Context, userID string,
 			return RealConnection{}, fmt.Errorf("绑定已变化，请刷新重试")
 		}
 		if !slices.Equal(bindingGroupIDs(oldGroups), bindingGroupIDs(groupIDs)) {
-			return RealConnection{}, fmt.Errorf("请为其他自有分组创建独立对接，并在命名与拆分中处理旧共享绑定")
+			return RealConnection{}, requestError("请使用“复用已有转发账号”追加自有分组")
 		}
+		// Saving monitor settings must not replace memberships edited in Sub2API.
+		if err = s.configureBindingModel(ctx, fresh, req.TestModelID, req.AllowWhenUpstreamRateGteOwn); err != nil {
+			return RealConnection{}, err
+		}
+		return *fresh, nil
 	}
 	if strings.TrimSpace(conn.AdminAccountID) != "" {
 		switch state.Session.Platform {
@@ -1326,42 +1338,31 @@ func (s *Service) addUpstreamMapping(ctx context.Context, userID string, adminAc
 		}
 	}
 
-	target := UpstreamGroupRef{SiteID: siteID, GroupName: groupName}
+	state.Mappings = appendUpstreamMappings(state.Mappings, ownGroupIDs, idToName, UpstreamGroupRef{SiteID: siteID, GroupName: groupName})
+	_ = s.repository.Save(ctx, *state)
+}
 
-	existing := make(map[string]*GroupMapping, len(state.Mappings))
-	for i := range state.Mappings {
-		existing[state.Mappings[i].OwnGroup] = &state.Mappings[i]
+func appendUpstreamMappings(mappings []GroupMapping, groupIDs []string, labels map[string]string, target UpstreamGroupRef) []GroupMapping {
+	index := make(map[string]int, len(mappings))
+	for i, mapping := range mappings {
+		index[mapping.OwnGroup] = i
 	}
-
-	for _, ownID := range ownGroupIDs {
-		// 将数字 ID 解析为分组名称
-		ownName, ok := idToName[ownID]
-		if !ok {
-			log.Printf("[add-upstream-mapping] 未找到分组 ID=%s 对应的名称，跳过", ownID)
+	for _, id := range groupIDs {
+		name := labels[id]
+		if name == "" {
 			continue
 		}
-
-		if m, found := existing[ownName]; found {
-			alreadyHas := false
-			for _, t := range m.UpstreamTargets {
-				if t.SiteID == siteID && t.GroupName == groupName {
-					alreadyHas = true
-					break
-				}
-			}
-			if !alreadyHas {
-				m.UpstreamTargets = append(m.UpstreamTargets, target)
-			}
-		} else {
-			newMapping := GroupMapping{
-				OwnGroup:        ownName,
-				UpstreamTargets: []UpstreamGroupRef{target},
-			}
-			state.Mappings = append(state.Mappings, newMapping)
-			existing[ownName] = &state.Mappings[len(state.Mappings)-1]
+		i, found := index[name]
+		if !found {
+			i = len(mappings)
+			index[name] = i
+			mappings = append(mappings, GroupMapping{OwnGroup: name})
+		}
+		if !hasUpstreamTarget(mappings[i].UpstreamTargets, target) {
+			mappings[i].UpstreamTargets = append(mappings[i].UpstreamTargets, target)
 		}
 	}
-	_ = s.repository.Save(ctx, *state)
+	return mappings
 }
 
 // keyPrefixes 创建 API Key 时随机选取的名称前缀池，契合 TransitHub（流量枢纽）项目主题。
