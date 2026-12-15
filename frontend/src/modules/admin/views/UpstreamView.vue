@@ -6,6 +6,7 @@ import StatusSourceControl from '../components/StatusSourceControl.vue'
 import GroupModelStatus from '../components/GroupModelStatus.vue'
 import GroupKeyPolicy from '../components/GroupKeyPolicy.vue'
 import GroupAPIAddress from '../components/GroupAPIAddress.vue'
+import BindingKeyPicker from '../components/BindingKeyPicker.vue'
 import GroupBindingList from '../components/GroupBindingList.vue'
 import PendingConnectionKeyField from '../components/PendingConnectionKeyField.vue'
 import UpstreamWhitelistDialog from '../components/upstream/UpstreamWhitelistDialog.vue'
@@ -22,7 +23,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Tooltip } from '@/components/ui/tooltip'
 import { getStrategySettings, saveStrategySettings } from '../api/settings'
-import { getMySiteMappingOptions, listRealConnections, realConnect, realDisconnect, syncForwardingModels, updateRealConnectionGroups } from '../api/mySites'
+import { getMySiteMappingOptions, listRealConnections, realBind, realConnect, realDisconnect, syncForwardingModels, updateRealConnectionGroups } from '../api/mySites'
 import { listGroupRates } from '../api/groupRates'
 import { useUpstreamSites } from '../composables/useUpstreamSites'
 import { useAdminAccounts } from '../composables/useAdminAccounts'
@@ -112,8 +113,19 @@ const groupActionError = ref('')
 const groupActionGroup = ref<UpstreamGroupInfo | null>(null)
 const groupActionConnectionID = ref('')
 const groupActionSite = ref<UpstreamSite | null>(null)
+const useExistingKey = ref(false)
+const selectedKeyId = ref('')
+const confirmKeyGroup = ref(false)
 const groupActionOwnGroupIds = ref<string[]>([])
 const { pendingKey, pastedKey, pendingInput, capturePendingKey } = usePendingConnectionKey()
+watch(selectedKeyId, () => capturePendingKey())
+watch(useExistingKey, existing => {
+  capturePendingKey()
+  selectedKeyId.value = ''
+  confirmKeyGroup.value = false
+  groupActionError.value = ''
+  if (existing) groupActionOwnGroupIds.value = groupActionOwnGroupIds.value.slice(0, 1)
+})
 watch(groupActionOwnGroupIds, groups => {
   if (pendingKey.value && !groups.includes(pendingKey.value.ownGroupId)) capturePendingKey()
 }, { deep: true })
@@ -558,11 +570,13 @@ const needsUpstreamTypeChoice = computed(() => {
 })
 const canCreateGroupBinding = computed(() => !actionConnection.value && !!adminPlatform.value && !groupOptionsLoading.value
   && groupActionOwnGroupIds.value.length > 0
+  && (!useExistingKey.value || (!!selectedKeyId.value && groupActionOwnGroupIds.value.length === 1))
   && (!pendingKey.value || !!pendingInput.value?.key)
   && groupActionOwnGroupIds.value.every(id => unusedOwnGroups.value.some(group => group.id === id))
   && (adminPlatform.value === 'newapi' ? groupChannelType.value > 0 : !!groupActionType.value))
 const chooseGroupConnection = (id: string) => {
   capturePendingKey()
+  useExistingKey.value = false
   groupActionConnectionID.value = id
   const connection = chosenGroupConnections.value.find(item => item.id === id)
   groupActionOwnGroupIds.value = [...(connection?.ownGroupIds || [])]
@@ -623,7 +637,7 @@ const submitGroupAction = async () => {
   isGroupActionLoading.value = true
   groupActionError.value = ''
   try {
-    const result = await realConnect({
+    const payload = {
       upstreamSiteId: site.id,
       upstreamGroupId: group.id,
       upstreamGroupName: group.name,
@@ -633,7 +647,10 @@ const submitGroupAction = async () => {
       pendingKey: pendingInput.value,
       testModelId: groupActionTestModel.value,
       allowWhenUpstreamRateGteOwn: groupActionAllowHigherRate.value,
-    })
+    }
+    const result = useExistingKey.value
+      ? await realBind({ ...payload, upstreamKeyId: selectedKeyId.value, confirmKeyGroup: confirmKeyGroup.value })
+      : await realConnect(payload)
     const created = result.connections || [result.connection]
     const createdById = new Map(created.map(item => [item.id, item]))
     realConnections.value = [...createdById.values(), ...realConnections.value.filter(item => !createdById.has(item.id))]
@@ -1435,7 +1452,7 @@ onBeforeUnmount(() => {
           <div class="mt-4 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
           <div class="min-w-0">
           <GroupAPIAddress v-if="groupActionSite && groupActionGroup" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :account-api-url="actionConnection?.upstreamApiUrl" />
-          <PrimaryModelPicker v-if="groupActionSite && groupActionGroup" :key="`${groupActionSite.id}:${groupActionGroup.id}`" v-model="groupActionTestModel" class="mt-4" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :connection-id="actionConnection?.id" :disabled="isGroupActionLoading" />
+          <PrimaryModelPicker v-if="groupActionSite && groupActionGroup" :key="`${groupActionSite.id}:${groupActionGroup.id}`" v-model="groupActionTestModel" class="mt-4" :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :connection-id="actionConnection?.id" :key-id="useExistingKey ? selectedKeyId : undefined" :disabled="isGroupActionLoading" />
           <label class="mt-4 flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border/50 bg-surface px-4 py-3 text-sm"><span>倍率大于等于分组时仍允许启用</span><input v-model="groupActionAllowHigherRate" type="checkbox" :disabled="isGroupActionLoading" class="h-4 w-4 shrink-0 accent-blue-600" /></label>
           <template v-if="actionConnection">
             <div class="mt-4 rounded-xl border border-border/60 p-3">
@@ -1463,6 +1480,17 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <template v-else>
+            <template v-if="adminPlatform === 'sub2api' && groupActionSite && groupActionGroup">
+              <div class="mt-4 flex gap-1 rounded-xl border border-border/50 bg-surface p-1">
+                <button v-for="option in [false, true]" :key="String(option)" type="button"
+                  class="flex-1 rounded-lg px-3 py-2 text-sm font-medium" :disabled="isGroupActionLoading"
+                  :aria-pressed="useExistingKey === option"
+                  :class="useExistingKey === option ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:bg-surface-elevated'"
+                  @click="useExistingKey = option">{{ option ? '使用已有 Key' : '自动创建 Key' }}</button>
+              </div>
+              <BindingKeyPicker v-if="useExistingKey" v-model="selectedKeyId" v-model:confirmed="confirmKeyGroup" class="mt-3"
+                :site-id="groupActionSite.id" :group-id="groupActionGroup.id" :disabled="isGroupActionLoading" />
+            </template>
             <label v-if="groupActionSite && groupActionGroup && adminPlatform !== 'newapi' && needsUpstreamTypeChoice" class="mt-4 block text-sm">
               {{ t('admin.groupRates.connect.groupTypeLabel') }}
               <select v-model="groupActionType" :disabled="isGroupActionLoading" class="mt-2 h-9 w-full rounded-lg border border-border bg-surface px-2">
@@ -1478,7 +1506,7 @@ onBeforeUnmount(() => {
               </select>
             </label>
             <h4 class="mt-5 text-sm font-medium">{{ adminPlatform === 'sub2api' ? '选择要新增对接的自有分组' : t('admin.groupRates.connect.ownGroupLabel') }}</h4>
-            <p v-if="adminPlatform === 'sub2api'" class="mt-1 text-xs text-muted-foreground">每个选中的分组会创建独立的上游 Key 和 Sub2API 转发账号。</p>
+            <p v-if="adminPlatform === 'sub2api'" class="mt-1 text-xs text-muted-foreground">{{ useExistingKey ? '选择一个自有分组，为这把 Key 创建 Sub2API 转发账号。' : '每个选中的分组会创建独立的上游 Key 和 Sub2API 转发账号。' }}</p>
             <Loader2 v-if="groupOptionsLoading" class="mt-3 h-5 w-5 animate-spin text-primary" />
             <p v-else-if="!ownGroups.some(group => group.status !== 'inactive')" class="mt-3 text-sm text-muted-foreground">{{ t('admin.groupRateCampaigns.editor.groupsEmpty') }}</p>
             <p v-else-if="!unusedOwnGroups.length" class="mt-3 text-sm text-muted-foreground">所有可用的自有分组均已绑定。</p>
@@ -1495,7 +1523,8 @@ onBeforeUnmount(() => {
                 ]"
               >
                 <span>{{ ownGroup.groupName }} <span class="text-xs text-muted-foreground">{{ ownGroup.platform }}</span></span>
-                <input v-model="groupActionOwnGroupIds" type="checkbox" :value="ownGroup.id" :disabled="isGroupActionLoading || groupOptionsLoading" class="h-4 w-4 accent-primary" />
+                <input v-if="useExistingKey" type="radio" name="binding-group" :checked="groupActionOwnGroupIds.includes(ownGroup.id)" :disabled="isGroupActionLoading || groupOptionsLoading" class="h-4 w-4 accent-primary" @change="groupActionOwnGroupIds = [ownGroup.id]" />
+                <input v-else v-model="groupActionOwnGroupIds" type="checkbox" :value="ownGroup.id" :disabled="isGroupActionLoading || groupOptionsLoading" class="h-4 w-4 accent-primary" />
               </label>
             </div>
             <PendingConnectionKeyField v-if="pendingKey" v-model="pastedKey" :pending="pendingKey" :disabled="isGroupActionLoading" class="mt-4" />
@@ -1503,7 +1532,7 @@ onBeforeUnmount(() => {
               <Button variant="secondary" :disabled="isGroupActionLoading" @click="closeGroupAction">{{ t('admin.groupRates.actions.cancel') }}</Button>
               <Button :disabled="isGroupActionLoading || !canCreateGroupBinding" @click="submitGroupAction">
                 <Loader2 v-if="isGroupActionLoading" class="h-4 w-4 animate-spin" />
-                {{ pendingKey ? t('admin.mySites.pendingKey.continue') : adminPlatform === 'sub2api' ? '创建 Key 并对接' : t('admin.groupRates.actions.connect') }}
+                {{ pendingKey ? t('admin.mySites.pendingKey.continue') : useExistingKey ? '使用所选 Key 对接' : adminPlatform === 'sub2api' ? '创建 Key 并对接' : t('admin.groupRates.actions.connect') }}
               </Button>
             </div>
           </template>

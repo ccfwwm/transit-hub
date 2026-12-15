@@ -51,16 +51,47 @@ func (s *PlatformService) KeySecret(ctx context.Context, session Session, id str
 	return key, nil
 }
 
+// VerifySub2APIPastedKey handles sites that only return key_masked after creation.
+// Check the displayed prefix and suffix before sending a read-only usage request.
+func (s *PlatformService) VerifySub2APIPastedKey(ctx context.Context, session Session, record map[string]any, value string) (string, error) {
+	key := strings.TrimSpace(value)
+	masked := safeString(record, "key_masked")
+	if masked == "" {
+		masked = safeString(record, "key")
+	}
+	if !matchesDisplayedKey(key, masked) {
+		return "", newRequestError(ErrorAuth, PlatformSub2API)
+	}
+	response, err := s.httpClient.requestJSON(session.BaseURL+"/v1/usage", requestOptions{
+		Context: ctx, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS, AccessToken: key,
+	})
+	if err != nil {
+		return "", err
+	}
+	usage := dataRecord(response.Payload)
+	if usage["isValid"] != true || safeString(usage, "status") != "active" {
+		return "", newRequestError(ErrorInvalidResponse, PlatformSub2API)
+	}
+	if usage["api_key_id"] != nil && fmt.Sprint(usage["api_key_id"]) != groupID2(record) {
+		return "", newRequestError(ErrorAuth, PlatformSub2API)
+	}
+	return key, nil
+}
+
+func matchesDisplayedKey(key, masked string) bool {
+	first, last := strings.IndexByte(masked, '*'), strings.LastIndexByte(masked, '*')
+	return len(key) >= 16 && len(key) <= 256 && !strings.ContainsAny(key, "* \t\r\n") &&
+		first >= 4 && len(masked)-last-1 >= 4 && last >= first &&
+		strings.Trim(masked[first:last+1], "*") == "" &&
+		strings.HasPrefix(key, masked[:first]) && strings.HasSuffix(key, masked[last+1:])
+}
+
 // VerifyNewAPIPastedKey checks the visible parts of the stored token and asks
 // the upstream to authenticate the supplied credential and return its name.
 func (s *PlatformService) VerifyNewAPIPastedKey(ctx context.Context, session Session, record map[string]any, value string) (string, error) {
 	key := strings.TrimPrefix(strings.TrimSpace(value), "sk-")
 	masked := strings.TrimPrefix(safeString(record, "key"), "sk-")
-	first, last := strings.IndexByte(masked, '*'), strings.LastIndexByte(masked, '*')
-	if len(key) < 16 || len(key) > 256 || strings.ContainsAny(key, "* \t\r\n") ||
-		first < 4 || len(masked)-last-1 < 4 || last < first ||
-		strings.Trim(masked[first:last+1], "*") != "" ||
-		!strings.HasPrefix(key, masked[:first]) || !strings.HasSuffix(key, masked[last+1:]) {
+	if !matchesDisplayedKey(key, masked) {
 		return "", newRequestError(ErrorAuth, PlatformNewAPI)
 	}
 	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/usage/token/", requestOptions{
@@ -119,6 +150,9 @@ func (s *PlatformService) CreateManagedKey(ctx context.Context, session Session,
 	res, err := s.httpClient.requestJSON(session.BaseURL+path, opts)
 	if err != nil {
 		return "", "", securityRequestError("上游创建 Key 失败或结果待核对", err)
+	}
+	if payload, ok := res.Payload.(map[string]any); ok && payload["success"] == false {
+		return "", "", fmt.Errorf("上游拒绝创建 Key，请检查分组权限和 Key 数量限制，或使用已有 Key")
 	}
 	record := dataRecord(res.Payload)
 	id := groupID2(record)
@@ -276,6 +310,10 @@ func (s *PlatformService) VerifyManagedKeyConfig(ctx context.Context, session Se
 	if err != nil {
 		return err
 	}
+	return CheckManagedKeyConfig(record, want)
+}
+
+func CheckManagedKeyConfig(record, want map[string]any) error {
 	for name, value := range want {
 		actual, present := record[name]
 		if name == "ip_whitelist" || name == "ip_blacklist" || name == "allow_ips" {

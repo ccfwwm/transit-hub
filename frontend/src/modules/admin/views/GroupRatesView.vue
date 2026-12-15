@@ -3,6 +3,7 @@ import GroupModelStatus from '../components/GroupModelStatus.vue'
 import PrimaryModelPicker from '../components/PrimaryModelPicker.vue'
 import { computed, ref, watch } from 'vue'
 import GroupAPIAddress from '../components/GroupAPIAddress.vue'
+import BindingKeyPicker from '../components/BindingKeyPicker.vue'
 import GroupBindingList from '../components/GroupBindingList.vue'
 import PendingConnectionKeyField from '../components/PendingConnectionKeyField.vue'
 import ModelTestDialog from '../components/ModelTestDialog.vue'
@@ -10,11 +11,11 @@ import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { AlertCircle, ArrowUpDown, Edit3, History, Link2, Loader2, Megaphone, RefreshCw, Search, X } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
-import { getMySiteMappingOptions, realConnect, realBind, listUpstreamKeys, listRealConnections, realDisconnect, updateRealConnectionGroups } from '../api/mySites'
+import { getMySiteMappingOptions, realConnect, realBind, listRealConnections, realDisconnect, updateRealConnectionGroups } from '../api/mySites'
 import { useGroupRates } from '../composables/useGroupRates'
 import { usePendingConnectionKey } from '../composables/usePendingConnectionKey'
 import type { GroupRate, GroupRateHistoryRow } from '../types/groupRates'
-import type { MySiteMapping, MySiteMappingOwnGroupOption, RealConnection, UpstreamKeyItem } from '../types/mySites'
+import type { MySiteMapping, MySiteMappingOwnGroupOption, RealConnection } from '../types/mySites'
 import { NEW_API_CHANNEL_TYPES } from '../types/mySites'
 
 const { t, te, locale } = useI18n()
@@ -55,8 +56,8 @@ const editTypeValue = ref('')
 const connectOwnGroups = ref<string[]>([])
 const connectMode = ref<'real' | 'bind'>('real')
 const { pendingKey, pastedKey, pendingInput, capturePendingKey } = usePendingConnectionKey()
-watch([connectOwnGroups, connectMode], ([groups, mode]) => {
-  if (pendingKey.value && (mode !== 'real' || !groups.includes(pendingKey.value.ownGroupId))) capturePendingKey()
+watch(connectOwnGroups, groups => {
+  if (pendingKey.value && !groups.includes(pendingKey.value.ownGroupId)) capturePendingKey()
 }, { deep: true })
 const ownGroups = ref<MySiteMappingOwnGroupOption[]>([])
 const mySiteMappings = ref<MySiteMapping[]>([])
@@ -72,11 +73,17 @@ const disconnectError = ref('')
 const selectedGroupType = ref('')
 const selectedChannelType = ref(0)
 const adminPlatform = ref('')
-const upstreamKeys = ref<UpstreamKeyItem[]>([])
+const confirmKeyGroup = ref(false)
 const selectedKeyId = ref('')
 const connectTestModel = ref('')
 const connectAllowHigherRate = ref(false)
-const isLoadingKeys = ref(false)
+watch(selectedKeyId, () => capturePendingKey())
+watch(connectMode, () => {
+  selectedKeyId.value = ''
+  confirmKeyGroup.value = false
+  capturePendingKey()
+  realConnectError.value = ''
+})
 
 const totalGroups = computed(() => rates.value.length)
 const updatedCount = computed(() => rates.value.filter((rate) => rate.updatedAt).length)
@@ -135,13 +142,6 @@ const connectingConnections = computed(() => connectingRate.value ? connectionsF
 const editingConnection = computed(() => connectingConnections.value.find(connection => connection.id === editingConnectionId.value))
 const editingConnectionGroups = computed(() => !!editingConnection.value)
 const isRealConnected = (rate: GroupRate): boolean => connectionsForRate(rate).length > 0
-const availableUpstreamKeys = computed(() => {
-  if (isAdminNewAPI.value || !connectingRate.value) return upstreamKeys.value
-  const rate = connectingRate.value
-  const used = new Set(realConnectionsData.value.filter(connection => connection.upstreamSiteId === rate.siteId).map(connection => connection.upstreamKeyId))
-  return upstreamKeys.value.filter(key => !used.has(key.id) && (!key.groupId || key.groupId === rate.groupId))
-})
-
 const loadRealConnections = async () => {
   try {
     realConnectionsData.value = await listRealConnections() ?? []
@@ -222,7 +222,7 @@ const canSubmitConnect = computed(() => {
   if (needsGroupTypeSelection.value && !selectedGroupType.value) return false
   // new-api admin：必须选择渠道类型
   if (needsChannelTypeSelection.value && !selectedChannelType.value) return false
-  if (connectMode.value === 'bind') return availableUpstreamKeys.value.some(key => key.id === selectedKeyId.value) && (isAdminNewAPI.value || connectOwnGroups.value.length === 1)
+  if (connectMode.value === 'bind' && (!selectedKeyId.value || (!isAdminNewAPI.value && connectOwnGroups.value.length !== 1))) return false
   return !pendingKey.value || !!pendingInput.value?.key
 })
 
@@ -390,9 +390,7 @@ const closeConnector = () => {
   realConnectError.value = ''
   selectedGroupType.value = ''
   selectedChannelType.value = 0
-  upstreamKeys.value = []
   selectedKeyId.value = ''
-  isLoadingKeys.value = false
 }
 
 const submitTypeEditor = async () => {
@@ -430,11 +428,7 @@ const submitConnector = async () => {
     return
   }
 
-  if (connectMode.value === 'bind') {
-    await submitBind()
-  } else {
-    await submitRealConnect()
-  }
+  await submitRealConnect()
 }
 
 const connectGroupSearch = ref('')
@@ -467,7 +461,9 @@ const submitRealConnect = async () => {
     testModelId: connectTestModel.value, allowWhenUpstreamRateGteOwn: connectAllowHigherRate.value, ownGroupIds: connectOwnGroups.value,
   }
   try {
-    const result = await realConnect(payload)
+    const result = connectMode.value === 'bind'
+      ? await realBind({ ...payload, upstreamKeyId: selectedKeyId.value, confirmKeyGroup: confirmKeyGroup.value })
+      : await realConnect(payload)
     const created = result.connections ?? [result.connection]
     const ids = new Set(created.map(connection => connection.id))
     realConnectionsData.value = [...created, ...realConnectionsData.value.filter(connection => !ids.has(connection.id))]
@@ -478,42 +474,6 @@ const submitRealConnect = async () => {
     connectOwnGroups.value = connectOwnGroups.value.filter(id => filteredOwnGroups.value.some(group => group.id === id))
     capturePendingKey(err)
     realConnectError.value = translatedActionError(err, 'admin.groupRates.connect.realFailed')
-  } finally {
-    isActionLoading.value = false
-  }
-}
-
-const loadUpstreamKeys = async (siteId: string) => {
-  isLoadingKeys.value = true
-  try {
-    upstreamKeys.value = await listUpstreamKeys(siteId)
-  } catch {
-    upstreamKeys.value = []
-  } finally {
-    isLoadingKeys.value = false
-  }
-}
-
-const submitBind = async () => {
-  if (!connectingRate.value || connectOwnGroups.value.length === 0 || !selectedKeyId.value) return
-  const selectedKey = availableUpstreamKeys.value.find(k => k.id === selectedKeyId.value)
-  if (!selectedKey) return
-  realConnectError.value = ''
-  isActionLoading.value = true
-  try {
-    await realBind({
-      upstreamSiteId: connectingRate.value.siteId,
-      upstreamGroupId: connectingRate.value.groupId ?? '',
-      upstreamGroupName: connectingRate.value.groupName,
-      upstreamKeyId: selectedKey.id,
-      testModelId: connectTestModel.value, allowWhenUpstreamRateGteOwn: connectAllowHigherRate.value, ownGroupIds: connectOwnGroups.value,
-      groupType: selectedGroupType.value,
-    })
-    closeConnector()
-    await Promise.all([loadRates(), loadRealConnections()])
-  } catch (err: any) {
-    console.error('[real-bind] error:', err)
-    realConnectError.value = t('admin.groupRates.connect.bindFailed')
   } finally {
     isActionLoading.value = false
   }
@@ -942,7 +902,7 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
                   ? 'bg-primary text-primary-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground hover:bg-surface-elevated'
               ]"
-              @click="connectMode = 'real'; connectOwnGroups = []; selectedGroupType = ''; selectedChannelType = 0"
+              :disabled="isActionLoading" @click="connectMode = 'real'"
             >
               {{ t('admin.groupRates.connect.modeReal') }}
             </button>
@@ -954,9 +914,9 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
                   ? 'bg-primary text-primary-foreground shadow-sm'
                   : 'text-muted-foreground hover:text-foreground hover:bg-surface-elevated'
               ]"
-              @click="connectMode = 'bind'; connectOwnGroups = []; selectedGroupType = ''; selectedChannelType = 0; selectedKeyId = ''; connectingRate && loadUpstreamKeys(connectingRate.siteId)"
+              :disabled="isActionLoading" @click="connectMode = 'bind'; connectOwnGroups = connectOwnGroups.slice(0, 1)"
             >
-              {{ t('admin.groupRates.connect.modeBind') }}
+              使用已有 Key
             </button>
           </div>
 
@@ -996,51 +956,8 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
             </div>
           </div>
 
-          <div v-if="connectMode === 'bind'" class="space-y-2">
-            <span class="text-sm font-medium text-foreground">{{ t('admin.groupRates.connect.bindSelectKey') }}</span>
-            <div v-if="isLoadingKeys" class="flex items-center justify-center py-6 text-muted-foreground">
-              <Loader2 class="mr-2 h-4 w-4 animate-spin" />
-              {{ t('admin.groupRates.connect.bindKeysLoading') }}
-            </div>
-            <div v-else-if="availableUpstreamKeys.length === 0" class="px-4 py-6 text-center text-sm text-muted-foreground">
-              {{ t('admin.groupRates.connect.bindKeysEmpty') }}
-            </div>
-            <div v-else class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <label
-                v-for="keyItem in availableUpstreamKeys"
-                :key="keyItem.id"
-                :class="[
-                  'flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors',
-                  selectedKeyId === keyItem.id ? 'bg-primary/5' : 'hover:bg-surface-elevated'
-                ]"
-              >
-                <input
-                  type="radio"
-                  :value="keyItem.id"
-                  :checked="selectedKeyId === keyItem.id"
-                  class="h-4 w-4 border-border text-primary focus:ring-primary"
-                  :disabled="isActionLoading"
-                  @change="selectedKeyId = keyItem.id"
-                />
-                <div class="flex-1 min-w-0">
-                  <div class="text-sm font-medium text-foreground truncate">{{ keyItem.name }}</div>
-                </div>
-                <span v-if="keyItem.groupName" class="inline-flex rounded-md border border-border/50 bg-surface-elevated px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
-                  {{ keyItem.groupName }}
-                </span>
-                <span
-                  :class="[
-                    'inline-flex rounded-md border px-1.5 py-0.5 text-[10px] font-semibold shrink-0',
-                    keyItem.status === 'active'
-                      ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-300'
-                      : 'border-border/60 bg-surface-elevated text-muted-foreground'
-                  ]"
-                >
-                  {{ keyItem.status }}
-                </span>
-              </label>
-            </div>
-          </div>
+          <BindingKeyPicker v-if="connectMode === 'bind'" v-model="selectedKeyId" v-model:confirmed="confirmKeyGroup"
+            :site-id="connectingRate.siteId" :group-id="connectingRate.groupId || ''" :disabled="isActionLoading" />
 
           <div v-if="!editingConnectionGroups || isAdminNewAPI" class="space-y-2">
             <span class="text-sm font-medium text-foreground">{{ t('admin.groupRates.connect.ownGroupLabel') }}</span>
@@ -1094,7 +1011,7 @@ const historyRowKey = (row: GroupRateHistoryRow, index: number): string => (
             </Button>
             <Button type="submit" class="gap-2" :disabled="isActionLoading || !canSubmitConnect">
               <Loader2 v-if="isActionLoading" class="h-4 w-4 animate-spin" />
-              {{ pendingKey ? t('admin.mySites.pendingKey.continue') : editingConnectionGroups ? '保存绑定设置' : adminPlatform === 'sub2api' && connectMode === 'real' ? '创建 Key 并对接' : t('admin.groupRates.actions.saveConnect') }}
+              {{ pendingKey ? t('admin.mySites.pendingKey.continue') : connectMode === 'bind' ? '使用所选 Key 对接' : editingConnectionGroups ? '保存绑定设置' : adminPlatform === 'sub2api' && connectMode === 'real' ? '创建 Key 并对接' : t('admin.groupRates.actions.saveConnect') }}
             </Button>
           </div>
                 </form>

@@ -86,7 +86,7 @@ func (m *KeyManagement) createKey(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	id, _, err := m.platform.CreateManagedKey(ctx, *site.Session, config, custom)
+	id, createdSecret, err := m.platform.CreateManagedKey(ctx, *site.Session, config, custom)
 	m.invalidate(site)
 	if err != nil {
 		apiResult(w, nil, err)
@@ -98,6 +98,9 @@ func (m *KeyManagement) createKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	value, _ := m.platform.KeySecret(ctx, *site.Session, id, record)
+	if site.Platform == upstream.PlatformSub2API && value == "" && !strings.Contains(createdSecret, "*") {
+		value = createdSecret
+	}
 	if site.Platform == upstream.PlatformNewAPI && value != "" && !strings.HasPrefix(value, "sk-") {
 		value = "sk-" + value
 	}

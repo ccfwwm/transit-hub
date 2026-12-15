@@ -734,11 +734,8 @@ func safeKeyPreview(key string) string {
 	return key
 }
 
-// ListUpstreamKeys 获取指定上游站点的 API Key 列表。
-// 通过上游站点的 session 调用其 /api/v1/keys 接口，返回 key 列表供前端手动绑定时选择。
-// ListUpstreamKeys 平台中性地获取上游站点的 Key/Token 列表。
-// sub2api 列 API Key，new-api 列 Token（返回统一的 Sub2APIKeyItem 结构）。
-func (s *Service) ListUpstreamKeys(ctx context.Context, userID string, siteID string) ([]upstream.Sub2APIKeyItem, error) {
+// ListUpstreamKeys 仅返回选择对接所需的元数据。
+func (s *Service) ListUpstreamKeys(ctx context.Context, userID string, siteID string) ([]bindingKeyOption, error) {
 	if strings.TrimSpace(siteID) == "" {
 		return nil, requestError(ErrorRequest)
 	}
@@ -753,26 +750,32 @@ func (s *Service) ListUpstreamKeys(ctx context.Context, userID string, siteID st
 	if upstreamSite.IsDisabled() {
 		return nil, upstream.ErrSiteDisabled
 	}
-	session := *upstreamSite.Session
-	var keys []upstream.Sub2APIKeyItem
-	switch session.Platform {
-	case upstream.PlatformNewAPI:
-		keys, err = s.platformService.ListNewAPITokens(session)
-	default:
-		keys, err = s.platformService.ListSub2APIKeys(session)
-	}
+	records, err := s.platformService.SecurityKeys(ctx, *upstreamSite.Session)
 	if err != nil {
-		log.Printf("[list-upstream-keys] 获取上游 key 列表失败 site=%s platform=%s err=%v", upstreamSite.Name, session.Platform, err)
+		return nil, requestError("无法读取上游 Key 列表，请检查站点登录状态后刷新")
+	}
+	connections, err := s.connRepository.ListRealConnections(ctx, userID, aid)
+	if err != nil {
 		return nil, err
 	}
-	for i := range keys {
-		keys[i].Key = ""
+	used := make(map[string]bool)
+	for _, conn := range connections {
+		if conn.UpstreamSiteID == siteID {
+			used[conn.UpstreamKeyID] = true
+		}
+	}
+	keys := make([]bindingKeyOption, 0, len(records))
+	for _, record := range records {
+		option := bindingOption(upstreamSite, record)
+		if used[option.ID] {
+			option.Unavailable = "已对接"
+		}
+		keys = append(keys, option)
 	}
 	return keys, nil
 }
 
-// RealBind 手动绑定已有的上游 Key/Token，仅创建绑定记录。
-// new-api 场景下 token 列表返回的 key 是脱敏的，需要通过 /api/token/:id/key 获取完整 key。
+// RealBind 将已有 Key 接入当前工作区。
 func (s *Service) RealBind(ctx context.Context, userID string, req RealBindRequest) (RealConnectResponse, error) {
 	if strings.TrimSpace(req.UpstreamSiteID) == "" || strings.TrimSpace(req.UpstreamGroupID) == "" ||
 		strings.TrimSpace(req.UpstreamKeyID) == "" || len(req.OwnGroupIDs) == 0 {
@@ -796,35 +799,7 @@ func (s *Service) RealBind(ctx context.Context, userID string, req RealBindReque
 			return RealConnectResponse{}, err
 		}
 		if state.Session.Platform == upstream.PlatformSub2API {
-			req.OwnGroupIDs = uniqueStrings(req.OwnGroupIDs)
-			if len(req.OwnGroupIDs) != 1 {
-				return RealConnectResponse{}, fmt.Errorf("一个已有 Key 只能关联一个自有分组")
-			}
-			unlock, err := s.keyManagement.lockBindingGroup(ctx, userID, adminAccountID, req.UpstreamSiteID, req.UpstreamGroupID)
-			if err != nil {
-				return RealConnectResponse{}, err
-			}
-			defer unlock()
-			unlockKey, err := s.keyManagement.lockOperation(ctx, "key-security|"+req.UpstreamSiteID+"|"+strings.TrimSpace(req.UpstreamKeyID))
-			if err != nil {
-				return RealConnectResponse{}, err
-			}
-			defer unlockKey()
-			existing, err := s.connRepository.ListRealConnections(ctx, userID, adminAccountID)
-			if err != nil {
-				return RealConnectResponse{}, err
-			}
-			for _, conn := range existing {
-				if conn.UpstreamSiteID != req.UpstreamSiteID {
-					continue
-				}
-				if conn.UpstreamKeyID == strings.TrimSpace(req.UpstreamKeyID) {
-					return RealConnectResponse{}, fmt.Errorf("此 Key 已关联，请选择未关联的 Key")
-				}
-				if conn.UpstreamGroupID == req.UpstreamGroupID && slices.Contains(conn.OwnGroupIDs, req.OwnGroupIDs[0]) {
-					return RealConnectResponse{}, fmt.Errorf("该自有分组已对接此上游分组")
-				}
-			}
+			return s.keyManagement.bindSelected(ctx, userID, state, upstreamSite, req)
 		} else {
 			unlockKey, err := s.keyManagement.lockOperation(ctx, "key-security|"+req.UpstreamSiteID+"|"+strings.TrimSpace(req.UpstreamKeyID))
 			if err != nil {

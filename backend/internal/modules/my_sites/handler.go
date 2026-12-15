@@ -82,6 +82,10 @@ func (h *Handler) realConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response, err := h.service.RealConnect(r.Context(), userID, req)
+	h.writeConnection(w, response, err)
+}
+
+func (h *Handler) writeConnection(w http.ResponseWriter, response RealConnectResponse, err error) {
 	if err != nil {
 		var pending *pendingKeyError
 		if errors.As(err, &pending) {
@@ -121,7 +125,7 @@ func (h *Handler) listUpstreamKeys(w http.ResponseWriter, r *http.Request) {
 	httpjson.Write(w, http.StatusOK, keys)
 }
 
-// realBind 手动绑定已有的上游 Key，仅创建绑定记录。
+// realBind 手动绑定已有的上游 Key。
 func (h *Handler) realBind(w http.ResponseWriter, r *http.Request) {
 	userID, ok := authctx.UserID(r.Context())
 	if !ok {
@@ -134,11 +138,7 @@ func (h *Handler) realBind(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response, err := h.service.RealBind(r.Context(), userID, req)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	httpjson.Write(w, http.StatusOK, response)
+	h.writeConnection(w, response, err)
 }
 
 // listRealConnections 查询当前用户的所有真实对接绑定记录。

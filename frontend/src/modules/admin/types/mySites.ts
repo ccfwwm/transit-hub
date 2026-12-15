@@ -148,6 +148,8 @@ export interface RealConnection {
 }
 
 export interface RealBindRequest {
+  pendingKey?: RealConnectRequest['pendingKey']
+  confirmKeyGroup?: boolean
   allowWhenUpstreamRateGteOwn?: boolean
   testModelId?: string
   upstreamSiteId: string
@@ -159,6 +161,8 @@ export interface RealBindRequest {
 }
 
 export interface UpstreamKeyItem {
+  unavailable?: string
+  confirmGroup?: boolean
   id: string
   name: string
   groupId: string

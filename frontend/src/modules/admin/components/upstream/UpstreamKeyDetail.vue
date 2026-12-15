@@ -1,13 +1,17 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { X } from 'lucide-vue-next'
 import { Button } from '@/components/ui/button'
 import ModelTestDialog from '../ModelTestDialog.vue'
 import { operationJSON } from '../../api/operations'
 import { keyJobMessage, previewKeyRotation, rotateKeys } from '../../api/keyRotation'
-import { realConnect, realDisconnect } from '../../api/mySites'
+import PendingConnectionKeyField from '../PendingConnectionKeyField.vue'
+import { usePendingConnectionKey } from '../../composables/usePendingConnectionKey'
+import { realBind, realConnect, realDisconnect } from '../../api/mySites'
 import type { KeyEntry, KeyInventory, KeyUsage, KeyUsageSummary } from '../../types/upstreamKeys'
 
+const { t, te } = useI18n()
 const props = defineProps<{ entry: KeyEntry | null; inventory: KeyInventory; initialSite: string; startRotation?: boolean; overview?: KeyUsageSummary }>()
 const emit = defineEmits<{ close: []; changed: []; migrate: [site: string, binding: string] }>()
 const siteID = ref(props.entry?.siteId || props.initialSite || props.inventory.sites.find(site => !site.error)?.id || '')
@@ -31,6 +35,15 @@ const confirmRotation = ref(Boolean(props.startRotation))
 const rotationSubmitted = ref(false)
 const connect = ref(false)
 const selectedGroups = ref<string[]>([])
+const useCurrentKey = ref(!props.entry?.bindings.length)
+const { pendingKey, pastedKey, pendingInput, capturePendingKey } = usePendingConnectionKey()
+watch([useCurrentKey, connect], () => {
+  capturePendingKey()
+  selectedGroups.value = []
+})
+watch(selectedGroups, groups => {
+  if (pendingKey.value && !groups.includes(pendingKey.value.ownGroupId)) capturePendingKey()
+}, { deep: true })
 const type = ref('openai')
 const base = computed(() => '/upstream-keys/' + encodeURIComponent(siteID.value) + (props.entry ? '/' + encodeURIComponent(props.entry.id) : ''))
 const bound = computed(() => Boolean(props.entry?.bindings.length))
@@ -66,7 +79,12 @@ async function action(task: () => Promise<void>) {
   busy.value = true
   error.value = ''
   message.value = ''
-  try { await task() } catch (err) { error.value = err instanceof Error ? err.message : String(err) }
+  try {
+    await task()
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    error.value = te(reason) ? t(reason) : reason
+  }
   finally { busy.value = false }
 }
 async function loadUsage() {
@@ -123,12 +141,20 @@ const remove = (connection?: string) => action(async () => {
 })
 const bind = () => action(async () => {
   if (!props.entry || !selectedGroups.value.length) return
-  await realConnect({
+  const input = {
     upstreamSiteId: siteID.value, upstreamGroupId: props.entry.groupId, upstreamGroupName: currentGroup.value?.name || props.entry.groupName,
-    groupType: currentGroup.value?.platform || type.value, ownGroupIds: selectedGroups.value,
-  })
+    groupType: currentGroup.value?.platform || type.value, ownGroupIds: selectedGroups.value, pendingKey: pendingInput.value,
+  }
+  try {
+    if (useCurrentKey.value) await realBind({ ...input, upstreamKeyId: props.entry.id })
+    else await realConnect(input)
+  } catch (err) {
+    capturePendingKey(err)
+    throw err
+  }
   emit('changed')
-  message.value = '已为所选分组创建独立 Key'
+  message.value = useCurrentKey.value ? '已使用当前 Key 对接' : '已为所选分组创建独立 Key'
+  if (useCurrentKey.value) emit('close')
   connect.value = false
 })
 const rotationGroups = computed(() => [...new Set(props.entry?.bindings.flatMap(binding => binding.groups) || [])])
@@ -231,10 +257,21 @@ const maxUsage = computed(() => Math.max(1, ...(usage.value?.trend.map(point => 
             <template v-if="!bound"><Button v-if="confirmAction === 'delete'" variant="destructive" :disabled="busy" @click="remove()">确认删除独立 Key</Button><Button v-else variant="secondary" @click="confirmAction = 'delete'">删除 Key</Button></template>
           </div>
           <div v-if="connect" class="space-y-3 py-2">
-            <p class="text-sm text-muted-foreground">为所选自有分组各建一套独立 Key 与转发账号。</p>
-            <div class="grid gap-2 sm:grid-cols-2"><label v-for="item in inventory.ownGroups" :key="item.id" class="flex items-center gap-2"><input v-model="selectedGroups" type="checkbox" :value="item.id" />{{ item.name }}</label></div>
+            <div v-if="!bound" class="flex gap-4 text-sm">
+              <label><input v-model="useCurrentKey" type="radio" :value="true" :disabled="busy" /> 使用当前 Key</label>
+              <label><input v-model="useCurrentKey" type="radio" :value="false" :disabled="busy" /> 自动创建 Key</label>
+            </div>
+            <p class="text-sm text-muted-foreground">{{ useCurrentKey ? '选择一个自有分组，为当前 Key 创建转发账号。' : '为所选自有分组各建一套独立 Key 与转发账号。' }}</p>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label v-for="item in inventory.ownGroups" :key="item.id" class="flex items-center gap-2">
+                <input v-if="useCurrentKey" type="radio" name="detail-group" :checked="selectedGroups.includes(item.id)" :disabled="busy" @change="selectedGroups = [item.id]" />
+                <input v-else v-model="selectedGroups" type="checkbox" :value="item.id" :disabled="busy" />
+                {{ item.name }}
+              </label>
+            </div>
+            <PendingConnectionKeyField v-if="pendingKey" v-model="pastedKey" :pending="pendingKey" :disabled="busy" />
             <label v-if="!currentGroup?.platform">转发平台<input v-model="type" /></label>
-            <Button :disabled="busy || !selectedGroups.length" @click="bind">创建独立对接</Button>
+            <Button :disabled="busy || !selectedGroups.length || (!!pendingKey && !pendingInput?.key)" @click="bind">{{ useCurrentKey ? '使用当前 Key 对接' : '创建独立对接' }}</Button>
           </div>
         </section>
       </section>

@@ -112,6 +112,8 @@ type GroupOption struct {
 // 前端传入上游站点 ID、上游分组 ID/名称和自有分组 ID 列表。
 // GroupType 可选：为空时后端从上游站点缓存的分组列表中自动识别平台类型。
 type RealConnectRequest struct {
+	selectedKeyID               string
+	confirmKeyGroup             bool
 	AllowWhenUpstreamRateGteOwn *bool            `json:"allowWhenUpstreamRateGteOwn,omitempty"`
 	TestModelID                 *string          `json:"testModelId,omitempty"`
 	UpstreamSiteID              string           `json:"upstreamSiteId"`
@@ -153,17 +155,19 @@ type UpdateRealConnectionGroupsRequest struct {
 }
 
 // RealBindRequest 手动绑定请求体。
-// 用户从上游 key 列表中选择要绑定的 key，此接口仅创建绑定记录，不调用任何 platform API。
+// Sub2API 工作区为已选 Key 创建转发账号。
 type RealBindRequest struct {
-	AllowWhenUpstreamRateGteOwn *bool    `json:"allowWhenUpstreamRateGteOwn,omitempty"`
-	TestModelID                 *string  `json:"testModelId,omitempty"`
-	UpstreamSiteID              string   `json:"upstreamSiteId"`
-	UpstreamGroupID             string   `json:"upstreamGroupId"`
-	UpstreamGroupName           string   `json:"upstreamGroupName"`
-	UpstreamKeyID               string   `json:"upstreamKeyId"`
-	UpstreamKey                 string   `json:"upstreamKey"`
-	OwnGroupIDs                 []string `json:"ownGroupIds"`
-	GroupType                   string   `json:"groupType"`
+	PendingKey                  *PendingKeyInput `json:"pendingKey,omitempty"`
+	ConfirmKeyGroup             bool             `json:"confirmKeyGroup,omitempty"`
+	AllowWhenUpstreamRateGteOwn *bool            `json:"allowWhenUpstreamRateGteOwn,omitempty"`
+	TestModelID                 *string          `json:"testModelId,omitempty"`
+	UpstreamSiteID              string           `json:"upstreamSiteId"`
+	UpstreamGroupID             string           `json:"upstreamGroupId"`
+	UpstreamGroupName           string           `json:"upstreamGroupName"`
+	UpstreamKeyID               string           `json:"upstreamKeyId"`
+	UpstreamKey                 string           `json:"upstreamKey"`
+	OwnGroupIDs                 []string         `json:"ownGroupIds"`
+	GroupType                   string           `json:"groupType"`
 }
 
 // RealConnectResponse 真实对接成功后返回的绑定记录。

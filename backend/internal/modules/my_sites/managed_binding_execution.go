@@ -379,6 +379,7 @@ func (m *KeyManagement) setManagedAccountGroups(ctx context.Context, session ups
 }
 
 func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Site, id, name string, cfg map[string]any, configure bool, supplied *PendingKeyInput) (string, string, error) {
+	var createdSecret string
 	if id == "" {
 		keys, err := m.platform.SecurityKeys(ctx, *site.Session)
 		if err != nil {
@@ -393,50 +394,73 @@ func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Sit
 			}
 		}
 		if id == "" {
-			id, _, err = m.platform.CreateManagedKey(ctx, *site.Session, cfg, "")
+			id, createdSecret, err = m.platform.CreateManagedKey(ctx, *site.Session, cfg, "")
 			if err != nil {
-				return "", "", err
+				return "", "", requestError(err.Error() + "。可在上游手工创建后选择“使用已有 Key”")
 			}
 		}
 	}
 	record, _, err := m.platform.ReadSecurityKey(ctx, *site.Session, id)
-	if err != nil || keyString(record["name"]) != name {
-		return "", "", fmt.Errorf("新 Key 读回失败")
+	if err != nil {
+		return id, "", requestError("新 Key 详情回读失败，请刷新后用已有 Key 继续对接")
 	}
+	if keyString(record["name"]) != name {
+		return id, "", requestError("上游 Key 名称已变化，请选择已有 Key 核对后对接")
+	}
+	if group, ok := cfg["group"]; ok && upstream.SecurityKeyGroup(site.Platform, record) != keyString(group) {
+		return id, "", requestError("上游未返回预期分组，请在上游核对分组或预设后选择“使用已有 Key”")
+	}
+	// Some Sub2API sites only return the complete Key once, in the create response.
+	if site.Platform == upstream.PlatformSub2API && createdSecret != "" && !strings.Contains(createdSecret, "*") && keyString(record["key"]) == "" {
+		record["key"] = createdSecret
+	}
+	secret, err := m.bindingSecret(ctx, site, id, name, record, supplied)
+	if err != nil {
+		return id, "", err
+	}
+	if configure && upstream.CheckManagedKeyConfig(record, cfg) != nil {
+		if err = m.platform.ConfigureSecurityKey(ctx, *site.Session, id, cfg); err != nil {
+			return id, "", requestError("上游 Key 已创建，配置更新失败，请核对配置后使用已有 Key")
+		}
+		if err = m.platform.VerifyManagedKeyConfig(ctx, *site.Session, id, cfg); err != nil {
+			return id, "", requestError("上游 Key 配置回读不一致，请核对分组及 IP 白名单后使用已有 Key")
+		}
+	}
+	return id, secret, nil
+}
+
+func (m *KeyManagement) bindingSecret(ctx context.Context, site *upstream.Site, id, name string, record map[string]any, supplied *PendingKeyInput) (string, error) {
 	secret, err := m.platform.KeySecret(ctx, *site.Session, id, record)
 	var requestErr *upstream.RequestError
-	if errors.As(err, &requestErr) && requestErr.MessageKey == upstream.ErrorTokenWebLoginRequired {
-		if !upstream.SecurityKeyGroupMatches(site.Platform, record, keyString(cfg["group"])) {
-			return "", "", requestError(ErrorInvalidGroup)
-		}
-		pending := &pendingKeyError{Message: requestErr.MessageKey, TokenID: id, TokenName: name}
+	maskedSub2 := site.Platform == upstream.PlatformSub2API && err != nil &&
+		(strings.Contains(keyString(record["key_masked"]), "*") || strings.Contains(keyString(record["key"]), "*"))
+	restrictedToken := site.Platform == upstream.PlatformNewAPI && errors.As(err, &requestErr) &&
+		(requestErr.MessageKey == upstream.ErrorTokenWebLoginRequired || requestErr.HTTPStatus == 403 || requestErr.HTTPStatus == 404 || requestErr.MessageKey == upstream.ErrorInvalidResponse)
+	if maskedSub2 || restrictedToken {
+		pending := &pendingKeyError{Message: upstream.ErrorTokenWebLoginRequired, TokenID: id, TokenName: name}
 		if supplied == nil {
-			return "", "", pending
+			return "", pending
 		}
 		pending.Message = ErrorPastedKeyMismatch
 		if supplied.TokenID != id {
-			return "", "", pending
+			return "", pending
 		}
-		secret, err = m.platform.VerifyNewAPIPastedKey(ctx, *site.Session, record, supplied.Key)
+		if maskedSub2 {
+			secret, err = m.platform.VerifySub2APIPastedKey(ctx, *site.Session, record, supplied.Key)
+		} else {
+			secret, err = m.platform.VerifyNewAPIPastedKey(ctx, *site.Session, record, supplied.Key)
+		}
 		if err != nil {
 			if !errors.As(err, &requestErr) || requestErr.MessageKey != upstream.ErrorAuth {
 				pending.Message = ErrorPastedKeyUnverified
 			}
-			return "", "", pending
+			return "", pending
 		}
 	}
 	if err != nil {
-		return "", "", err
+		return "", requestError("无法读取完整 Key，请检查上游的查看权限及登录状态")
 	}
-	if configure {
-		if err = m.platform.ConfigureSecurityKey(ctx, *site.Session, id, cfg); err != nil {
-			return "", "", err
-		}
-		if err = m.platform.VerifyManagedKeyConfig(ctx, *site.Session, id, cfg); err != nil {
-			return "", "", err
-		}
-	}
-	return id, secret, nil
+	return secret, nil
 }
 
 func (m *KeyManagement) ensureManagedAccount(ctx context.Context, session upstream.Session, id, name string, source RealConnection, key string, create map[string]any) (string, error) {

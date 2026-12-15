@@ -61,6 +61,9 @@ func (s *Service) BindingModels(ctx context.Context, uid, siteID, groupID, keyID
 	if err != nil || site == nil || site.UserID != uid || site.AdminAccountID != aid || site.Session == nil {
 		return out, requestError(ErrorRequest)
 	}
+	if site.IsDisabled() {
+		return out, upstream.ErrSiteDisabled
+	}
 	var key, apiURL string
 	if connectionID != "" {
 		c, e := s.connRepository.GetRealConnection(ctx, connectionID, uid, aid)
@@ -69,24 +72,19 @@ func (s *Service) BindingModels(ctx context.Context, uid, siteID, groupID, keyID
 		}
 		key, apiURL = c.UpstreamKey, c.UpstreamAPIURL
 	} else {
-		keys, e := s.ListUpstreamKeys(ctx, uid, siteID)
+		records, e := s.platformService.SecurityKeys(ctx, *site.Session)
 		if e == nil {
-			for _, k := range keys {
-				if k.GroupID != groupID || keyID != "" && k.ID != keyID {
+			for _, record := range records {
+				id := upstream.SecurityKeyID(record)
+				if upstream.SecurityKeyGroup(site.Platform, record) != groupID || keyID != "" && id != keyID {
 					continue
 				}
-				key = k.Key
-				if site.Platform == upstream.PlatformNewAPI {
-					key, e = s.platformService.FetchNewAPITokenKey(*site.Session, k.ID)
-				}
+				key, e = s.platformService.KeySecret(ctx, *site.Session, id, record)
 				if e == nil && key != "" {
 					break
 				}
 			}
 		}
-	}
-	if site.IsDisabled() {
-		return out, upstream.ErrSiteDisabled
 	}
 	if key != "" && !strings.Contains(key, "*") {
 		ids, e := s.platformService.FetchAPIKeyModelIDs(ctx, site.GuardProbe(upstream.APIKeyProbeOptions{BaseURL: upstream.EffectiveAPIURL(*site, groupID, apiURL), APIKey: key, InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS}))

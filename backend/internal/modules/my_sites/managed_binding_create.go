@@ -24,6 +24,13 @@ func (m *KeyManagement) connectManaged(ctx context.Context, uid string, state *S
 		return RealConnectResponse{}, err
 	}
 	defer unlock()
+	if req.selectedKeyID != "" {
+		unlockKey, err := m.lockOperation(ctx, "key-security|"+site.ID+"|"+req.selectedKeyID)
+		if err != nil {
+			return RealConnectResponse{}, requestError("该 Key 正在处理，请稍后重试")
+		}
+		defer unlockKey()
+	}
 	existing, err := m.sites.connRepository.ListRealConnections(ctx, uid, aid)
 	if err != nil {
 		return RealConnectResponse{}, err
@@ -54,8 +61,8 @@ func (m *KeyManagement) connectManaged(ctx context.Context, uid string, state *S
 		slug = bindingSlug(site.BaseURL)
 	}
 	rate := managedRate(site, req.UpstreamGroupID)
-	if _, err = managedBindingName(slug, ownByID[groups[0]].Name, rate, 1, site.Platform); err != nil {
-		return RealConnectResponse{}, err
+	if rate == nil && req.selectedKeyID == "" {
+		return RealConnectResponse{}, requestError("缺少上游分组倍率，请刷新分组或使用已有 Key")
 	}
 	initializations := []bindingNameRow{}
 	orderedBindings(existing)
@@ -103,14 +110,21 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 	hash := sha256.Sum256([]byte(uid + "\x00" + aid + "\x00" + site.ID + "\x00" + req.UpstreamGroupID + "\x00" + group))
 	id := fmt.Sprintf("mk-%x", hash[:16])
 	for _, c := range existing {
+		if req.selectedKeyID != "" && c.UpstreamSiteID == site.ID && c.UpstreamKeyID == req.selectedKeyID &&
+			(c.UpstreamGroupID != req.UpstreamGroupID || !slices.Contains(c.OwnGroupIDs, group)) {
+			return RealConnection{}, requestError("此 Key 已关联，请选择未关联的 Key")
+		}
 		if c.UpstreamSiteID != site.ID || c.UpstreamGroupID != req.UpstreamGroupID || !slices.Contains(c.OwnGroupIDs, group) {
 			continue
 		}
+		if req.selectedKeyID != "" && c.UpstreamKeyID != req.selectedKeyID {
+			return RealConnection{}, requestError("该自有分组已对接此上游分组")
+		}
 		if len(c.OwnGroupIDs) != 1 {
-			return RealConnection{}, fmt.Errorf("该自有分组已有共享对接，请先在 Key 管理中拆分")
+			return RealConnection{}, requestError("该自有分组已有共享对接，请先在 Key 管理中拆分")
 		}
 		if c.AdminAccountID == "" || c.UpstreamKeyID == "" {
-			return RealConnection{}, fmt.Errorf("该自有分组已有 Key 关联，请在绑定列表中处理")
+			return RealConnection{}, requestError("该自有分组已有 Key 关联，请在绑定列表中处理")
 		}
 		if c.ID == id {
 			keyID, accountID, step, err := m.progress(ctx, uid, aid, id, site.ID, group)
@@ -128,7 +142,13 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 	if err != nil {
 		return RealConnection{}, err
 	}
-	name, err := managedBindingName(names[0].Slug, label, rate, names[0].Number, site.Platform)
+	accountName := func(number int) (string, error) {
+		if rate == nil {
+			return fmt.Sprintf("%s-%s-manual-%03d", slug, managedGroupName(label), number), nil
+		}
+		return managedBindingName(slug, label, rate, number, site.Platform)
+	}
+	name, err := accountName(names[0].Number)
 	if err != nil {
 		return RealConnection{}, err
 	}
@@ -136,10 +156,19 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 	if err != nil {
 		return RealConnection{}, err
 	}
+	if step != "creating" && keyID != "" && req.selectedKeyID != "" && keyID != req.selectedKeyID {
+		return RealConnection{}, requestError("该分组已有待完成的 Key，请选择原 Key 继续对接")
+	}
+	if step == "selected" && req.selectedKeyID == "" {
+		return RealConnection{}, requestError("请从“使用已有 Key”中选择上次的 Key 继续对接")
+	}
 	if step == "" {
-		keys, err := m.platform.SecurityKeys(ctx, *site.Session)
-		if err != nil {
-			return RealConnection{}, err
+		var keys []map[string]any
+		if req.selectedKeyID == "" {
+			keys, err = m.platform.SecurityKeys(ctx, *site.Session)
+			if err != nil {
+				return RealConnection{}, requestError("无法读取上游 Key 列表，请检查站点登录状态")
+			}
 		}
 		accounts, err := m.platform.ListSub2APIAdminAccounts(state.Session)
 		if err != nil {
@@ -153,41 +182,55 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 			if e != nil {
 				return RealConnection{}, e
 			}
-			name, e = managedBindingName(names[0].Slug, label, rate, number, site.Platform)
+			name, e = accountName(number)
 			if e != nil {
 				return RealConnection{}, e
 			}
 		}
-		if err = m.saveProgress(ctx, uid, aid, id, group, "", "", "creating"); err != nil {
-			return RealConnection{}, err
+		if req.selectedKeyID == "" {
+			if err = m.saveProgress(ctx, uid, aid, id, group, "", "", "creating"); err != nil {
+				return RealConnection{}, err
+			}
+			step = "creating"
 		}
-		step = "creating"
-	}
-	ips, err := m.sites.keyIPs(ctx, uid, aid, site.ID, req.UpstreamGroupID)
-	if err != nil {
-		return RealConnection{}, err
-	}
-	config, err := newBindingKeyConfig(site.Platform, name, req.UpstreamGroupID, ips)
-	if err != nil {
-		return RealConnection{}, err
 	}
 	var pending *pendingKeyError
 	var supplied *PendingKeyInput
 	if req.PendingKey != nil && req.PendingKey.OwnGroupID == group {
 		supplied = req.PendingKey
 	}
-	keyID, secret, err := m.ensureManagedKey(ctx, site, keyID, name, config, step != "ready", supplied)
+	var secret string
+	nextStep := "key_ready"
+	if req.selectedKeyID != "" {
+		nextStep = "selected"
+		keyID = req.selectedKeyID
+		secret, err = m.selectedKey(ctx, site, req, id, supplied)
+	} else {
+		var ips []string
+		ips, err = m.sites.keyIPs(ctx, uid, aid, site.ID, req.UpstreamGroupID)
+		if err != nil {
+			return RealConnection{}, err
+		}
+		var config map[string]any
+		config, err = newBindingKeyConfig(site.Platform, name, req.UpstreamGroupID, ips)
+		if err != nil {
+			return RealConnection{}, err
+		}
+		keyID, secret, err = m.ensureManagedKey(ctx, site, keyID, name, config, step != "ready", supplied)
+		if err != nil && step != "ready" && keyID != "" {
+			if saveErr := m.saveProgress(ctx, uid, aid, id, group, keyID, accountID, step); saveErr != nil {
+				return RealConnection{}, saveErr
+			}
+		}
+	}
 	if err != nil {
 		if errors.As(err, &pending) {
 			pending.OwnGroupID = group
-			if err := m.saveProgress(ctx, uid, aid, id, group, pending.TokenID, accountID, step); err != nil {
-				return RealConnection{}, err
-			}
 		}
 		return RealConnection{}, err
 	}
 	if step != "ready" {
-		if err = m.saveProgress(ctx, uid, aid, id, group, keyID, accountID, "key_ready"); err != nil {
+		if err = m.saveProgress(ctx, uid, aid, id, group, keyID, accountID, nextStep); err != nil {
 			return RealConnection{}, err
 		}
 	}
@@ -200,7 +243,7 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 	payload := buildAccountPayload(accountPlatform, base, secret, []int{groupInt}, name)
 	accountID, err = m.ensureManagedAccount(ctx, state.Session, accountID, name, RealConnection{}, secret, payload)
 	if err != nil {
-		return RealConnection{}, err
+		return RealConnection{}, requestError("自有站转发账号创建或核对失败，请检查管理员权限后用原 Key 重试")
 	}
 	if err = m.saveProgress(ctx, uid, aid, id, group, keyID, accountID, "ready"); err != nil {
 		return RealConnection{}, err

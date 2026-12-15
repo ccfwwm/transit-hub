@@ -87,6 +87,14 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 					send(map[string]any{"items": items, "total": len(items)})
 				}
 				switch {
+				case path == "/v1/usage":
+					usageCalls++
+					if r.Header.Get("Authorization") != "Bearer manual-fixture-value-1234" || r.Header.Get("Cookie") != "" {
+						t.Error("wrong credential used for usage check")
+					}
+					send(map[string]any{"isValid": true, "status": "active", "api_key_id": 90})
+				case path == "/api/v1/auth/me":
+					send(map[string]any{"role": "admin"})
 				case path == "/api/v1/admin/groups/all":
 					send([]any{
 						map[string]any{"id": 8, "name": "Pro"},
@@ -94,6 +102,8 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 						map[string]any{"id": 10, "name": "Enterprise"},
 						map[string]any{"id": 11, "name": "Team"},
 						map[string]any{"id": 12, "name": "Stable"},
+						map[string]any{"id": 13, "name": "Existing"},
+						map[string]any{"id": 14, "name": "Other"},
 					})
 				case path == "/api/v1/keys" || path == "/api/token/":
 					switch r.Method {
@@ -257,7 +267,52 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			if err != nil || len(retry.Connections) != 3 || retry.Connections[1].ID != created.Connections[1].ID || keyCreates != 3 || accountCreates != 3 {
 				t.Fatalf("repeat request did not reuse existing bindings: %v", err)
 			}
-			if platform != upstream.PlatformNewAPI {
+			svc.SetAdminAccountResolver(realConnectAccounts{id: "workspace"})
+			manual := map[string]any{"id": 89, "name": "my-personal-name", "key": "manual-fixture-value-1234", "group_id": 3, "status": "active", "quota": 10}
+			if platform == upstream.PlatformNewAPI {
+				manual["group"] = "3"
+				manual["status"] = 1
+			}
+			keyRecords["89"] = manual
+			options, err := svc.ListUpstreamKeys(ctx, "user", site.ID)
+			raw, _ := json.Marshal(options)
+			if err != nil || strings.Contains(string(raw), "manual-fixture-value") || !strings.Contains(string(raw), "my-personal-name") {
+				t.Fatalf("invalid Key picker: %v", err)
+			}
+			bind := RealBindRequest{UpstreamSiteID: site.ID, UpstreamKeyID: "89", UpstreamGroupID: "3", OwnGroupIDs: []string{"13"}, GroupType: "openai"}
+			original, _ := json.Marshal(manual)
+			linked, err := svc.RealBind(ctx, "user", bind)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repeated, err := svc.RealBind(ctx, "user", bind)
+			after, _ := json.Marshal(manual)
+			if err != nil || linked.Connection.ID != repeated.Connection.ID || linked.Connection.AdminAccountID == "" || linked.Connection.UpstreamKeyID != "89" || linked.Connection.UpstreamKey != manual["key"] || accountCreates != 4 || keyCreates != 3 || string(original) != string(after) {
+				t.Fatalf("existing Key provisioning failed: %v", err)
+			}
+			bind.OwnGroupIDs = []string{"14"}
+			if _, err = svc.RealBind(ctx, "user", bind); err == nil {
+				t.Fatal("duplicate Key binding")
+			}
+			keyRecords["90"] = map[string]any{"id": 90, "group": "4", "group_id": 4, "key": "different-fixture-value"}
+			bind.UpstreamKeyID = "90"
+			if _, err = svc.RealBind(ctx, "user", bind); err == nil {
+				t.Fatal("wrong group accepted")
+			}
+			if platform == upstream.PlatformSub2API {
+				keyRecords["90"] = map[string]any{"id": 90, "name": "only-a-mask", "key_masked": "manual****1234", "group_id": 3}
+				var pending *pendingKeyError
+				if _, err = svc.RealBind(ctx, "user", bind); !errors.As(err, &pending) || pending.TokenID != "90" || pending.OwnGroupID != "14" {
+					t.Fatalf("expected masked Key prompt, got %v", err)
+				}
+				bind.PendingKey = &PendingKeyInput{TokenID: "90", OwnGroupID: "14", Key: "unmatched-fixture-1234"}
+				if _, err = svc.RealBind(ctx, "user", bind); !errors.As(err, &pending) || usageCalls != 0 {
+					t.Fatal("mismatched mask accepted")
+				}
+				bind.PendingKey.Key = "manual-fixture-value-1234"
+				if _, err = svc.RealBind(ctx, "user", bind); err != nil || usageCalls != 1 || accountCreates != 5 || keyCreates != 3 {
+					t.Fatalf("masked Key verification failed: %v", err)
+				}
 				return
 			}
 			restrictKeyReveal = true
@@ -266,17 +321,17 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			_, err = manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
 			var pending *pendingKeyError
 			if !errors.As(err, &pending) || pending.TokenID != "17" || pending.OwnGroupID != "12" ||
-				pending.Message != upstream.ErrorTokenWebLoginRequired || keyCreates != 4 || accountCreates != 3 {
+				pending.Message != upstream.ErrorTokenWebLoginRequired || keyCreates != 4 || accountCreates != 4 {
 				t.Fatalf("expected a pending Key before provisioning: pending=%+v keys=%d accounts=%d err=%v", pending, keyCreates, accountCreates, err)
 			}
 			req.PendingKey = &PendingKeyInput{OwnGroupID: "12", TokenID: "17", Key: "abcd987654321098wxyz"}
 			_, err = manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
-			if !errors.As(err, &pending) || pending.Message != ErrorPastedKeyMismatch || keyCreates != 4 || accountCreates != 3 || usageCalls != 1 {
+			if !errors.As(err, &pending) || pending.Message != ErrorPastedKeyMismatch || keyCreates != 4 || accountCreates != 4 || usageCalls != 1 {
 				t.Fatalf("wrong key should fail upstream verification: keys=%d accounts=%d usage calls=%d err=%v", keyCreates, accountCreates, usageCalls, err)
 			}
 			req.PendingKey.Key = "sk-" + restrictedKey
 			resumed, err := manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
-			if err != nil || resumed.Connection.UpstreamKeyID != "17" || resumed.Connection.UpstreamKey != req.PendingKey.Key || keyCreates != 4 || accountCreates != 4 {
+			if err != nil || resumed.Connection.UpstreamKeyID != "17" || resumed.Connection.UpstreamKey != req.PendingKey.Key || keyCreates != 4 || accountCreates != 5 {
 				t.Fatalf("resume should provision only the missing account: keys=%d accounts=%d err=%v", keyCreates, accountCreates, err)
 			}
 		})
