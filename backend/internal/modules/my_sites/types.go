@@ -136,6 +136,9 @@ type pendingKeyError struct {
 	OwnGroupID string `json:"ownGroupId"`
 	TokenID    string `json:"tokenId"`
 	TokenName  string `json:"tokenName"`
+	APIURL     string `json:"apiUrl,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	HTTPStatus int    `json:"httpStatus,omitempty"`
 }
 
 func (e *pendingKeyError) Error() string { return e.Message }

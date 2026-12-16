@@ -14,6 +14,15 @@ const { t } = useI18n()
       {{ t('admin.mySites.pendingKey.instructions', { id: pending.tokenId, name: pending.tokenName }) }}
     </span>
     <span v-else class="block text-muted-foreground">上游限制读取或只显示部分 Key 时，在这里粘贴所选 Key 的完整值。留空则自动读取。</span>
+    <span v-if="pending?.apiUrl" class="block break-all text-muted-foreground">
+      {{ t('admin.mySites.pendingKey.apiAddress', { url: pending.apiUrl }) }}
+    </span>
+    <span v-if="pending?.reason" class="block text-destructive">
+      <template v-if="pending.httpStatus === 401">{{ t('admin.mySites.errors.pastedKeyInvalid') }}</template>
+      <template v-else-if="pending.httpStatus === 403">{{ t('admin.mySites.errors.pastedKeyForbidden') }}</template>
+      <template v-else>{{ t(pending.reason) }}</template>
+      <span v-if="pending.httpStatus">（HTTP {{ pending.httpStatus }}）</span>
+    </span>
     <input
       v-model="key"
       type="password"

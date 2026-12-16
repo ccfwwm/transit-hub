@@ -119,5 +119,5 @@ func (m *KeyManagement) selectedKey(ctx context.Context, site *upstream.Site, re
 	if !upstream.SecurityKeyGroupMatches(site.Platform, record, req.UpstreamGroupID) {
 		return "", requestError("上游 Key 不属于所选分组，请刷新列表")
 	}
-	return m.bindingSecret(ctx, site, option.ID, option.Name, record, supplied)
+	return m.bindingSecret(ctx, site, option.ID, option.Name, req.UpstreamGroupID, record, supplied)
 }

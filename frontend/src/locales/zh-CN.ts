@@ -1231,6 +1231,7 @@ export default {
       pendingKey: {
         label: '完整的上游 Key',
         instructions: '在上游的令牌管理中找到 {name}（编号 {id}），复制完整 Key 并粘贴到这里。',
+        apiAddress: '校验使用的 API 地址为 {url}',
         continue: '继续对接'
       },
       errors: {
@@ -1240,7 +1241,9 @@ export default {
         network: '无法连接 TransitHub，请稍后重试。',
         unknown: '对接失败，请稍后重试。',
         pastedKeyMismatch: '这个 Key 与待对接的 Token 不匹配，请核对编号并重新复制。',
-        pastedKeyUnverified: '上游暂时无法校验此 Key。可稍后重试，或使用账号密码重新连接上游。',
+        pastedKeyUnverified: 'Key 的 API 校验未通过，请查看下方原因，核对 API 地址和 Key 后重试。',
+        pastedKeyInvalid: 'API 拒绝此 Key，请检查是否复制完整、已过期或已被撤销。',
+        pastedKeyForbidden: 'API 拒绝访问，请检查 Key 权限、IP 白名单和上游访问限制。',
         invalidAutoPricingConfig: '自动调价配置无效：主上游不在关联上游中，或最低倍率大于最高倍率。',
         invalidGroup: '选择的分组已不存在，请刷新后重新选择。'
       }

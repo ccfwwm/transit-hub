@@ -64,6 +64,9 @@ export interface PendingConnectionKey {
   ownGroupId: string
   tokenId: string
   tokenName: string
+  apiUrl?: string
+  reason?: string
+  httpStatus?: number
 }
 
 export interface NewAPIChannelType {

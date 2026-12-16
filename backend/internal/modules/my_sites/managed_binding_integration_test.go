@@ -73,7 +73,24 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			failSwitch := true
 			const restrictedKey = "abcd123456789012wxyz"
 			restrictKeyReveal := false
-			usageCalls, revealCalls, reuseWrites := 0, 0, 0
+			keyChecks, revealCalls, reuseWrites := 0, 0, 0
+			apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				keyChecks++
+				if r.URL.Path != "/gateway/v1/models" || r.Header.Get("Cookie") != "" || r.Header.Get("New-Api-User") != "" {
+					t.Error("Key verification must use the configured API route and Key alone")
+				}
+				expected := "manual-fixture-value-1234"
+				if platform == upstream.PlatformNewAPI {
+					expected = "sk-" + restrictedKey
+				}
+				if r.Header.Get("Authorization") != "Bearer "+expected {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"object":"list","data":[]}`))
+			}))
+			defer apiServer.Close()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				path := r.URL.Path
@@ -87,12 +104,6 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 					send(map[string]any{"items": items, "total": len(items)})
 				}
 				switch {
-				case path == "/v1/usage":
-					usageCalls++
-					if r.Header.Get("Authorization") != "Bearer manual-fixture-value-1234" || r.Header.Get("Cookie") != "" {
-						t.Error("wrong credential used for usage check")
-					}
-					send(map[string]any{"isValid": true, "status": "active", "api_key_id": 90})
 				case path == "/api/v1/auth/me":
 					send(map[string]any{"role": "admin"})
 				case path == "/api/v1/admin/groups/all":
@@ -139,20 +150,6 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 					revealCalls++
 					w.WriteHeader(http.StatusForbidden)
 					_, _ = w.Write([]byte(`{"success":false,"message":"系统访问令牌不能读取密钥，请在网页登录后查看"}`))
-				case restrictKeyReveal && path == "/api/usage/token/":
-					usageCalls++
-					if r.Header.Get("Authorization") != "Bearer sk-"+restrictedKey {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					if r.Header.Get("New-Api-User") != "" || r.Header.Get("Cookie") != "" {
-						t.Error("token usage must authenticate using the supplied Key alone")
-					}
-					name := keyRecords["17"]["name"]
-					if keyRecords["91"] != nil {
-						name = keyRecords["91"]["name"]
-					}
-					send(map[string]any{"object": "token_usage", "name": name})
 				case strings.HasPrefix(path, "/api/v1/keys/") || strings.HasPrefix(path, "/api/token/"):
 					id := strings.Split(strings.TrimPrefix(strings.TrimPrefix(path, "/api/v1/keys/"), "/api/token/"), "/")[0]
 					record := keyRecords[id]
@@ -210,6 +207,7 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			siteSession := upstream.Session{Platform: platform, BaseURL: server.URL, AccessToken: "upstream-fixture"}
 			rate := 0.15
 			site := &upstream.Site{ID: "site", BaseURL: "https://api.foxrouter.com", UserID: "user", AdminAccountID: "workspace", Platform: platform, Session: &siteSession, Metrics: upstream.Metrics{Groups: []upstream.GroupInfo{{ID: "3", Multiplier: &rate}}}}
+			site.Settings.GroupAPIURLs = map[string]string{"3": apiServer.URL + "/gateway/v1/"}
 			svc := NewService(repo, upstream.NewPlatformService(upstream.NewHTTPClient(server.Client())), realConnectLookup{site: site})
 			if err := svc.EnsureSchema(ctx); err != nil {
 				t.Fatal(err)
@@ -372,11 +370,11 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 					t.Fatalf("expected masked Key prompt, got %v", err)
 				}
 				bind.PendingKey = &PendingKeyInput{TokenID: "90", OwnGroupID: "14", Key: "unmatched-fixture-1234"}
-				if _, err = svc.RealBind(ctx, "user", bind); !errors.As(err, &pending) || usageCalls != 0 {
+				if _, err = svc.RealBind(ctx, "user", bind); !errors.As(err, &pending) || keyChecks != 0 {
 					t.Fatal("mismatched mask accepted")
 				}
 				bind.PendingKey.Key = "manual-fixture-value-1234"
-				if _, err = svc.RealBind(ctx, "user", bind); err != nil || usageCalls != 1 || accountCreates != 5 || keyCreates != 3 {
+				if _, err = svc.RealBind(ctx, "user", bind); err != nil || keyChecks != 1 || accountCreates != 5 || keyCreates != 3 {
 					t.Fatalf("masked Key verification failed: %v", err)
 				}
 				return
@@ -392,8 +390,9 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			}
 			req.PendingKey = &PendingKeyInput{OwnGroupID: "12", TokenID: "17", Key: "abcd987654321098wxyz"}
 			_, err = manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
-			if !errors.As(err, &pending) || pending.Message != ErrorPastedKeyMismatch || keyCreates != 4 || accountCreates != 4 || usageCalls != 1 {
-				t.Fatalf("wrong key should fail upstream verification: keys=%d accounts=%d usage calls=%d err=%v", keyCreates, accountCreates, usageCalls, err)
+			if !errors.As(err, &pending) || pending.Message != ErrorPastedKeyUnverified || pending.HTTPStatus != 401 ||
+				pending.APIURL != site.Settings.GroupAPIURLs["3"] || keyCreates != 4 || accountCreates != 4 || keyChecks != 1 {
+				t.Fatalf("wrong key should fail upstream verification: keys=%d accounts=%d key checks=%d err=%v", keyCreates, accountCreates, keyChecks, err)
 			}
 			req.PendingKey.Key = "sk-" + restrictedKey
 			resumed, err := manager.connectManaged(ctx, "user", &state, site, req, "openai", "Upstream Pro")
@@ -403,7 +402,7 @@ func TestManagedSplitResumesAfterAccountMembershipFailure(t *testing.T) {
 			keyRecords["91"] = map[string]any{"id": 91, "group": "3", "key": "abcd********wxyz", "status": 1, "name": "only-in-list"}
 			bind.UpstreamKeyID = "91"
 			bind.PendingKey = &PendingKeyInput{OwnGroupID: "14", TokenID: "91", Key: "sk-" + restrictedKey}
-			if _, err = svc.RealBind(ctx, "user", bind); err != nil || accountCreates != 6 || keyCreates != 4 || revealCalls != 1 || usageCalls != 3 {
+			if _, err = svc.RealBind(ctx, "user", bind); err != nil || accountCreates != 6 || keyCreates != 4 || revealCalls != 1 || keyChecks != 3 {
 				t.Fatalf("direct paste with list-only metadata failed: %v", err)
 			}
 		})

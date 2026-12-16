@@ -210,7 +210,7 @@ func (m *KeyManagement) splitBinding(ctx context.Context, conn RealConnection, s
 			}
 		}
 		var secret string
-		childKey, secret, err = m.ensureManagedKey(ctx, site, childKey, target.Name, cfg, step != "ready", nil)
+		childKey, secret, err = m.ensureManagedKey(ctx, site, childKey, target.Name, conn.UpstreamGroupID, cfg, step != "ready", nil)
 		if err != nil {
 			return out, fmt.Errorf("分组 %s 创建 Key %w", target.GroupName, err)
 		}
@@ -383,7 +383,7 @@ func (m *KeyManagement) writeManagedAccountGroups(ctx context.Context, session u
 	return nil
 }
 
-func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Site, id, name string, cfg map[string]any, configure bool, supplied *PendingKeyInput) (string, string, error) {
+func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Site, id, name, groupID string, cfg map[string]any, configure bool, supplied *PendingKeyInput) (string, string, error) {
 	var createdSecret string
 	if id == "" {
 		keys, err := m.platform.SecurityKeys(ctx, *site.Session)
@@ -419,7 +419,7 @@ func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Sit
 	if site.Platform == upstream.PlatformSub2API && createdSecret != "" && !strings.Contains(createdSecret, "*") && keyString(record["key"]) == "" {
 		record["key"] = createdSecret
 	}
-	secret, err := m.bindingSecret(ctx, site, id, name, record, supplied)
+	secret, err := m.bindingSecret(ctx, site, id, name, groupID, record, supplied)
 	if err != nil {
 		return id, "", err
 	}
@@ -434,7 +434,7 @@ func (m *KeyManagement) ensureManagedKey(ctx context.Context, site *upstream.Sit
 	return id, secret, nil
 }
 
-func (m *KeyManagement) bindingSecret(ctx context.Context, site *upstream.Site, id, name string, record map[string]any, supplied *PendingKeyInput) (string, error) {
+func (m *KeyManagement) bindingSecret(ctx context.Context, site *upstream.Site, id, name, groupID string, record map[string]any, supplied *PendingKeyInput) (string, error) {
 	pending := &pendingKeyError{Message: upstream.ErrorTokenWebLoginRequired, TokenID: id, TokenName: name}
 	var requestErr *upstream.RequestError
 	if supplied == nil {
@@ -462,21 +462,24 @@ func (m *KeyManagement) bindingSecret(ctx context.Context, site *upstream.Site, 
 		if !upstream.SameMonitorKey(site.Platform, key, supplied.Key) {
 			return "", pending
 		}
-		return key, nil
 	}
-	var secret string
-	var err error
-	switch site.Platform {
-	case upstream.PlatformSub2API:
-		secret, err = m.platform.VerifySub2APIPastedKey(ctx, *site.Session, record, supplied.Key)
-	case upstream.PlatformNewAPI:
-		secret, err = m.platform.VerifyNewAPIPastedKey(ctx, *site.Session, record, supplied.Key)
-	default:
+	if site.Platform != upstream.PlatformSub2API && site.Platform != upstream.PlatformNewAPI {
 		return "", requestError(ErrorRequest)
 	}
+	options := site.GuardProbe(upstream.APIKeyProbeOptions{
+		BaseURL: upstream.EffectiveAPIURL(*site, groupID, ""), APIKey: supplied.Key,
+		InsecureSkipTLS: site.SkipTLSVerify || site.Session.InsecureSkipTLS,
+	})
+	secret, err := m.platform.VerifyPastedKey(ctx, site.Platform, record, options)
 	if err != nil {
-		if !errors.As(err, &requestErr) || requestErr.MessageKey != upstream.ErrorAuth {
-			pending.Message = ErrorPastedKeyUnverified
+		pending.Message = ErrorPastedKeyUnverified
+		pending.APIURL = options.BaseURL
+		if errors.As(err, &requestErr) {
+			pending.Reason, pending.HTTPStatus = requestErr.MessageKey, requestErr.HTTPStatus
+			if requestErr.MessageKey == upstream.ErrorAuth && requestErr.HTTPStatus == 0 {
+				pending.Message = ErrorPastedKeyMismatch
+				pending.APIURL, pending.Reason = "", ""
+			}
 		}
 		return "", pending
 	}

@@ -26,7 +26,7 @@ COPY --from=frontend-builder /src/frontend/dist /app/public
 
 ENV PORT=10621
 ENV PUBLIC_DIR=/app/public
-ARG APP_VERSION=2.2.39
+ARG APP_VERSION=2.2.40
 ENV APP_VERSION=${APP_VERSION}
 EXPOSE 10621
 

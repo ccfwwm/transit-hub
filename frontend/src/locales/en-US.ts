@@ -1231,6 +1231,7 @@ export default {
       pendingKey: {
         label: 'Full upstream key',
         instructions: 'Find {name} (ID {id}) in the upstream token manager, then copy and paste its full key here.',
+        apiAddress: 'Verifying through API address {url}',
         continue: 'Continue connecting'
       },
       errors: {
@@ -1240,7 +1241,9 @@ export default {
         network: 'Could not reach TransitHub. Try again later.',
         unknown: 'Could not connect this group. Try again later.',
         pastedKeyMismatch: 'This key does not match the pending token. Check the ID and copy the key again.',
-        pastedKeyUnverified: 'The upstream could not verify this key. Try again later or reconnect the upstream with your username and password.',
+        pastedKeyUnverified: 'API key verification failed. Review the reason below, check the API address and key, then retry.',
+        pastedKeyInvalid: 'The API rejected this key. Check that it is complete, unexpired and active.',
+        pastedKeyForbidden: 'The API denied access. Check key permissions, the IP allowlist and upstream access restrictions.',
         invalidAutoPricingConfig: 'Invalid auto-pricing config: primary upstream not in linked upstreams, or min multiplier exceeds max.',
         invalidGroup: 'One of the selected groups no longer exists. Refresh and select again.'
       }

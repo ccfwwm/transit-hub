@@ -220,7 +220,7 @@ func (m *KeyManagement) connectManagedGroup(ctx context.Context, uid string, sta
 		if err != nil {
 			return RealConnection{}, err
 		}
-		keyID, secret, err = m.ensureManagedKey(ctx, site, keyID, name, config, step != "ready", supplied)
+		keyID, secret, err = m.ensureManagedKey(ctx, site, keyID, name, req.UpstreamGroupID, config, step != "ready", supplied)
 		if err != nil && step != "ready" && keyID != "" {
 			if saveErr := m.saveProgress(ctx, uid, aid, id, group, keyID, accountID, step); saveErr != nil {
 				return RealConnection{}, saveErr

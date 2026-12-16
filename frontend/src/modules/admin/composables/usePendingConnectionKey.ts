@@ -19,7 +19,11 @@ export function usePendingConnectionKey() {
   }
 
   function capturePendingKey(error?: unknown) {
-    pendingKey.value = error instanceof PendingConnectionKeyError ? error.pendingKey : undefined
+    if (error instanceof PendingConnectionKeyError) {
+      pendingKey.value = error.pendingKey
+      return
+    }
+    pendingKey.value = undefined
     pastedKey.value = ''
   }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -51,64 +52,84 @@ func (s *PlatformService) KeySecret(ctx context.Context, session Session, id str
 	return key, nil
 }
 
-// VerifySub2APIPastedKey handles sites that only return key_masked after creation.
-// Check the displayed prefix and suffix before sending a read-only usage request.
-func (s *PlatformService) VerifySub2APIPastedKey(ctx context.Context, session Session, record map[string]any, value string) (string, error) {
-	key := strings.TrimSpace(value)
+// VerifyPastedKey authenticates with the configured API route. Usage endpoints
+// provide a fallback for providers that do not expose a model directory.
+func (s *PlatformService) VerifyPastedKey(ctx context.Context, platform Platform, record map[string]any, o APIKeyProbeOptions) (string, error) {
+	if o.siteDisabled {
+		return "", ErrSiteDisabled
+	}
+	key := strings.TrimSpace(o.APIKey)
 	masked := safeString(record, "key_masked")
 	if masked == "" {
 		masked = safeString(record, "key")
 	}
-	if !matchesDisplayedKey(key, masked) {
-		return "", newRequestError(ErrorAuth, PlatformSub2API)
+	if platform == PlatformNewAPI {
+		key = strings.TrimPrefix(key, "sk-")
+		masked = strings.TrimPrefix(masked, "sk-")
 	}
-	response, err := s.httpClient.requestJSON(session.BaseURL+"/v1/usage", requestOptions{
-		Context: ctx, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS, AccessToken: key,
-	})
+	if !matchesDisplayedKey(key, masked) {
+		return "", newRequestError(ErrorAuth, platform)
+	}
+	if platform == PlatformNewAPI {
+		key = "sk-" + key
+	}
+	opts := requestOptions{Context: ctx, Availability: o.availability, InsecureSkipTLS: o.InsecureSkipTLS, AccessToken: key}
+	response, err := s.httpClient.requestJSON(apiProbeURL(o.BaseURL, "/v1/models"), opts)
+	if err == nil {
+		_, list := response.Payload.([]any)
+		if payload, ok := response.Payload.(map[string]any); ok && payload["success"] != false && payload["error"] == nil {
+			_, list = payload["data"].([]any)
+		}
+		if list {
+			return key, nil
+		}
+		err = newRequestError(ErrorInvalidResponse, platform)
+	}
+	var requestErr *RequestError
+	if !errors.As(err, &requestErr) || (requestErr.MessageKey != ErrorEndpointMissing &&
+		requestErr.MessageKey != ErrorInvalidResponse && requestErr.MessageKey != ErrorForbidden) {
+		return "", err
+	}
+	path := apiProbeURL(o.BaseURL, "/v1/usage")
+	if platform == PlatformNewAPI {
+		path = MonitorAPIBase(o.BaseURL) + "/api/usage/token/"
+	}
+	response, err = s.httpClient.requestJSON(path, opts)
 	if err != nil {
 		return "", err
 	}
 	usage := dataRecord(response.Payload)
-	if usage["isValid"] != true || safeString(usage, "status") != "active" {
-		return "", newRequestError(ErrorInvalidResponse, PlatformSub2API)
-	}
-	if usage["api_key_id"] != nil && fmt.Sprint(usage["api_key_id"]) != groupID2(record) {
-		return "", newRequestError(ErrorAuth, PlatformSub2API)
+	if platform == PlatformNewAPI {
+		if safeString(usage, "object") != "token_usage" {
+			return "", newRequestError(ErrorInvalidResponse, platform)
+		}
+		if name := safeString(usage, "name"); name != "" && name != safeString(record, "name") {
+			return "", newRequestError(ErrorAuth, platform)
+		}
+	} else {
+		if usage["isValid"] != true || (safeString(usage, "status") != "" && safeString(usage, "status") != "active") {
+			return "", newRequestError(ErrorInvalidResponse, platform)
+		}
+		if usage["api_key_id"] != nil && fmt.Sprint(usage["api_key_id"]) != groupID2(record) {
+			return "", newRequestError(ErrorAuth, platform)
+		}
 	}
 	return key, nil
 }
 
 func matchesDisplayedKey(key, masked string) bool {
+	if key == "" || strings.ContainsAny(key, "* \t\r\n") {
+		return false
+	}
+	if masked == "" {
+		return true
+	}
 	first, last := strings.IndexByte(masked, '*'), strings.LastIndexByte(masked, '*')
-	return len(key) >= 16 && len(key) <= 256 && !strings.ContainsAny(key, "* \t\r\n") &&
-		first >= 4 && len(masked)-last-1 >= 4 && last >= first &&
-		strings.Trim(masked[first:last+1], "*") == "" &&
+	if first < 0 {
+		return key == masked
+	}
+	return strings.Trim(masked[first:last+1], "*") == "" &&
 		strings.HasPrefix(key, masked[:first]) && strings.HasSuffix(key, masked[last+1:])
-}
-
-// VerifyNewAPIPastedKey checks the visible parts of the stored token and asks
-// the upstream to authenticate the supplied credential and return its name.
-func (s *PlatformService) VerifyNewAPIPastedKey(ctx context.Context, session Session, record map[string]any, value string) (string, error) {
-	key := strings.TrimPrefix(strings.TrimSpace(value), "sk-")
-	masked := strings.TrimPrefix(safeString(record, "key"), "sk-")
-	if !matchesDisplayedKey(key, masked) {
-		return "", newRequestError(ErrorAuth, PlatformNewAPI)
-	}
-	response, err := s.httpClient.requestJSON(session.BaseURL+"/api/usage/token/", requestOptions{
-		Context: ctx, Availability: session.availability, InsecureSkipTLS: session.InsecureSkipTLS, AccessToken: "sk-" + key,
-	})
-	if err != nil {
-		return "", err
-	}
-	usage := dataRecord(response.Payload)
-	name := safeString(usage, "name")
-	if safeString(usage, "object") != "token_usage" || name == "" {
-		return "", newRequestError(ErrorInvalidResponse, PlatformNewAPI)
-	}
-	if name != safeString(record, "name") {
-		return "", newRequestError(ErrorAuth, PlatformNewAPI)
-	}
-	return "sk-" + key, nil
 }
 
 func (s *PlatformService) RenameManagedKey(ctx context.Context, session Session, id, name string) error {
